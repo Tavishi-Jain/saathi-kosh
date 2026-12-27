@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { actorFrom, errorResponse, readJson } from "@/lib/http";
+import { errorResponse, readJson } from "@/lib/http";
+import { requireUser } from "@/lib/auth";
 import { confirmTransactionsSchema } from "@/lib/domain";
 import { createConfirmedTransactions } from "@/lib/ledger";
 import { calculateBalance } from "@/lib/domain";
@@ -9,6 +10,7 @@ export const runtime = "nodejs";
 
 export async function GET(request: Request) {
   try {
+    await requireUser(request);
     const url = new URL(request.url);
     const member = url.searchParams.get("member");
     const type = url.searchParams.get("type");
@@ -34,9 +36,10 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const user = await requireUser(request);
     const body = await readJson(request);
     const parsed = confirmTransactionsSchema.parse(body);
-    const transactions = await createConfirmedTransactions(parsed.requestId, parsed.entries, actorFrom(request));
+    const transactions = await createConfirmedTransactions(parsed.requestId, parsed.entries, user);
     return NextResponse.json({ transactions }, { status: 201 });
   } catch (error) {
     return errorResponse(error);

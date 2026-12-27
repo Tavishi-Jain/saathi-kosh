@@ -3,11 +3,13 @@ import { prisma } from "@/lib/db";
 import { calculateBalance, evaluateVote, reconcileEntries } from "@/lib/domain";
 import { getMaxAudioSeconds, getVoiceStatus } from "@/lib/voice";
 import { errorResponse } from "@/lib/http";
+import { requireUser } from "@/lib/auth";
 
 export const runtime = "nodejs";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
+    await requireUser(request);
     const [settings, members, transactions, bank, loans] = await Promise.all([
       prisma.groupSettings.findUniqueOrThrow({ where: { id: "group" } }),
       prisma.member.findMany({ orderBy: { name: "asc" } }),
@@ -70,7 +72,7 @@ export async function GET() {
       depositsThisMonthPaise: thisMonth.filter((entry) => entry.type === "DEPOSIT").reduce((sum, entry) => sum + entry.amountPaise, 0),
       outstandingLoansPaise: Math.max(0, openLoansPaise),
       pendingLoanCount: pendingLoans.length,
-      unmatchedBankCount: reconciliation.unmatchedBank.length + reconciliation.mismatches.length,
+      unmatchedBankCount: reconciliation.unmatchedBank.length + reconciliation.mismatches.length + reconciliation.needsReview.length,
       latestTransactions: transactions.slice(0, 6),
       weekly,
       expectedContributions,

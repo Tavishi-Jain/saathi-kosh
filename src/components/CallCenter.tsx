@@ -20,7 +20,6 @@ type Props = {
   actor: string;
   language: "hi" | "en";
   showDirectory: boolean;
-  onActorChange: (name: string) => void;
   onCallActivityChange: (active: boolean) => void;
 };
 
@@ -28,8 +27,8 @@ const copy = {
   en: {
     directory: "Call a group member",
     hint: "Both people need Saathi Kosh open. Calls use your browser microphone.",
-    actingAs: "Calling as",
-    identityWarning: "Demo only: the member selector is not sign-in. Anyone with the app link could impersonate a demo member.",
+    actingAs: "Signed in as",
+    identityWarning: "Call invitations use your authenticated demo account.",
     call: "Call",
     incoming: "Incoming call",
     from: "is calling you",
@@ -56,8 +55,8 @@ const copy = {
   hi: {
     directory: "समूह के सदस्य को कॉल करें",
     hint: "दोनों लोगों के Saathi Kosh को खुले रखें। कॉल के लिए ब्राउज़र माइक्रोफ़ोन इस्तेमाल होगा।",
-    actingAs: "इस नाम से",
-    identityWarning: "केवल डेमो: सदस्य चुनना लॉग-इन नहीं है। ऐप लिंक वाला कोई भी व्यक्ति डेमो सदस्य बनकर कॉल कर सकता है।",
+    actingAs: "साइन-इन",
+    identityWarning: "कॉल निमंत्रण आपके प्रमाणित डेमो खाते से भेजे जाते हैं।",
     call: "कॉल करें",
     incoming: "इनकमिंग कॉल",
     from: "आपको कॉल कर रहे हैं",
@@ -83,10 +82,9 @@ const copy = {
   },
 } as const;
 
-async function callApi<T>(url: string, actor: string, init?: RequestInit): Promise<T> {
+async function callApi<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     ...init,
-    headers: { ...(init?.headers ?? {}), "x-demo-actor": actor },
     cache: "no-store",
   });
   const body = await response.json().catch(() => ({}));
@@ -97,7 +95,7 @@ async function callApi<T>(url: string, actor: string, init?: RequestInit): Promi
   return body as T;
 }
 
-export function CallCenter({ members, actor, language, showDirectory, onActorChange, onCallActivityChange }: Props) {
+export function CallCenter({ members, actor, language, showDirectory, onCallActivityChange }: Props) {
   const text = copy[language];
   const [calls, setCalls] = useState<Call[]>([]);
   const [configured, setConfigured] = useState(false);
@@ -126,7 +124,7 @@ export function CallCenter({ members, actor, language, showDirectory, onActorCha
 
   const reloadCalls = useCallback(async () => {
     try {
-      const result = await callApi<{ calls: Call[]; configured: boolean }>("/api/calls", actor);
+      const result = await callApi<{ calls: Call[]; configured: boolean }>("/api/calls");
       setCalls(result.calls);
       setConfigured(result.configured);
     } catch (error) {
@@ -173,11 +171,11 @@ export function CallCenter({ members, actor, language, showDirectory, onActorCha
   useEffect(() => {
     if (!joinedCallId) return;
     const timer = window.setInterval(() => {
-      void callApi(`/api/calls/${joinedCallId}/connected`, actor, { method: "POST" })
+      void callApi(`/api/calls/${joinedCallId}/connected`, { method: "POST" })
         .catch(async (error) => {
           await endRoom();
           try {
-            await callApi(`/api/calls/${joinedCallId}`, actor, {
+            await callApi(`/api/calls/${joinedCallId}`, {
               method: "PATCH",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ action: "failed" }),
@@ -196,7 +194,7 @@ export function CallCenter({ members, actor, language, showDirectory, onActorCha
     setNotice("");
     let stage = "requesting room token";
     try {
-      const credentials = await callApi<{ token: string; url: string }>(`/api/calls/${call.id}/token`, actor, { method: "POST" });
+      const credentials = await callApi<{ token: string; url: string }>(`/api/calls/${call.id}/token`, { method: "POST" });
       const room = new Room({ adaptiveStream: false, dynacast: false });
       intentionalDisconnectRef.current = false;
       room.on(RoomEvent.TrackSubscribed, (track) => {
@@ -209,7 +207,7 @@ export function CallCenter({ members, actor, language, showDirectory, onActorCha
         void element.play().then(async () => {
           setAudioNeedsGesture(false);
           try {
-            await callApi(`/api/calls/${call.id}/media-ready`, actor, { method: "POST" });
+            await callApi(`/api/calls/${call.id}/media-ready`, { method: "POST" });
             await reloadCalls();
           } catch (error) {
             console.error("[calls] remote audio readiness signaling failed", {
@@ -250,7 +248,7 @@ export function CallCenter({ members, actor, language, showDirectory, onActorCha
       stage = "publishing microphone";
       await room.localParticipant.publishTrack(microphone);
       setJoinedCallId(call.id);
-      await callApi(`/api/calls/${call.id}/connected`, actor, { method: "POST" });
+      await callApi(`/api/calls/${call.id}/connected`, { method: "POST" });
       await reloadCalls();
     } catch (error) {
       console.error("[calls] participant join failed", {
@@ -262,7 +260,7 @@ export function CallCenter({ members, actor, language, showDirectory, onActorCha
       const denied = error instanceof DOMException && (error.name === "NotAllowedError" || error.name === "PermissionDeniedError");
       setNotice(denied ? text.micDenied : error instanceof Error ? error.message : text.offline);
       try {
-        await callApi(`/api/calls/${call.id}`, actor, {
+        await callApi(`/api/calls/${call.id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "failed" }),
@@ -290,7 +288,7 @@ export function CallCenter({ members, actor, language, showDirectory, onActorCha
       await Promise.all([...audioElementsRef.current].map((element) => element.play()));
       setAudioNeedsGesture(false);
       setNotice("");
-      await callApi(`/api/calls/${callId}/media-ready`, actor, { method: "POST" });
+      await callApi(`/api/calls/${callId}/media-ready`, { method: "POST" });
       await reloadCalls();
     } catch (error) {
       console.error("[calls] audio retry failed", {
@@ -306,7 +304,7 @@ export function CallCenter({ members, actor, language, showDirectory, onActorCha
   const finishCall = useCallback(async (call: Call, action: "hangup" | "failed" | "decline") => {
     await endRoom();
     try {
-      await callApi(`/api/calls/${call.id}`, actor, {
+      await callApi(`/api/calls/${call.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action }),
@@ -330,7 +328,7 @@ export function CallCenter({ members, actor, language, showDirectory, onActorCha
     setBusy(true);
     setNotice("");
     try {
-      const result = await callApi<{ call: Call }>("/api/calls", actor, {
+      const result = await callApi<{ call: Call }>("/api/calls", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ calleeId }),
@@ -352,7 +350,7 @@ export function CallCenter({ members, actor, language, showDirectory, onActorCha
     setBusy(true);
     setActiveCallId(call.id);
     try {
-      await callApi(`/api/calls/${call.id}`, actor, {
+      await callApi(`/api/calls/${call.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action }),
@@ -386,7 +384,7 @@ export function CallCenter({ members, actor, language, showDirectory, onActorCha
   return <>
     {showDirectory && <section className="panel member-calls">
       <div className="table-toolbar"><div><h2>{text.directory}</h2><p>{text.hint}</p></div></div>
-      <label className="call-identity"><span>{text.actingAs}</span><select value={actor} disabled={Boolean(activeForActor)} onChange={(event) => onActorChange(event.target.value)}>{members.map((member) => <option key={member.id} value={member.name}>{member.name}</option>)}</select></label>
+      <p className="call-identity"><span>{text.actingAs}</span> <strong>{actor}</strong></p>
       <p className="call-config-note">{text.identityWarning}</p>
       <p className="call-mic-hint">{text.mic}</p>
       <div className="call-member-list">

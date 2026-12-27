@@ -2,12 +2,16 @@ import { NextResponse } from "next/server";
 import { AccessToken } from "livekit-server-sdk";
 import { callMemberFromRequest, DEMO_GROUP_KEY, liveKitConfigured } from "@/lib/calls";
 import { prisma } from "@/lib/db";
+import { requireUser } from "@/lib/auth";
+import { errorResponse } from "@/lib/http";
 
 export const runtime = "nodejs";
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  try {
+  await requireUser(request);
   const member = await callMemberFromRequest(request);
-  if (!member) return NextResponse.json({ error: "Select a valid demo group member first." }, { status: 401 });
+  if (!member) return NextResponse.json({ error: "This account is not linked to a group member." }, { status: 403 });
   if (!liveKitConfigured()) return NextResponse.json({ error: "LiveKit is not configured on the server." }, { status: 503 });
   const { id } = await params;
   const call = await prisma.callInvitation.findFirst({
@@ -43,5 +47,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       errorName: error instanceof Error ? error.name : "UnknownError",
     });
     return NextResponse.json({ error: "Could not create a LiveKit token." }, { status: 502 });
+  }
+  } catch (error) {
+    return errorResponse(error);
   }
 }

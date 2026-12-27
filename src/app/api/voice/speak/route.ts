@@ -2,11 +2,13 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { errorResponse, readJson } from "@/lib/http";
 import { allowVoiceRequest, synthesizeSpeech } from "@/lib/voice";
+import { requireUser } from "@/lib/auth";
 
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
   try {
+    await requireUser(request);
     if (!allowVoiceRequest(request, "speak", 5)) {
       return NextResponse.json({ error: "कृपया एक मिनट बाद फिर कोशिश करें।" }, { status: 429 });
     }

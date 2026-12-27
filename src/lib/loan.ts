@@ -2,14 +2,14 @@ import { prisma } from "@/lib/db";
 import { appendAudit } from "@/lib/audit";
 import { evaluateVote } from "@/lib/domain";
 
-export async function castVote(proposalId: string, memberName: string, choice: "YES" | "NO") {
+export async function castVote(proposalId: string, memberId: string, memberName: string, choice: "YES" | "NO") {
   return prisma.$transaction(async (tx) => {
     const proposal = await tx.loanProposal.findUnique({
       where: { id: proposalId },
       include: { votes: true, member: true },
     });
     if (!proposal) throw new Error("Loan proposal not found.");
-    const member = await tx.member.findUnique({ where: { name: memberName } });
+    const member = await tx.member.findUnique({ where: { id: memberId } });
     if (!member) throw new Error("Select a group member before voting.");
     const existing = await tx.vote.findUnique({
       where: { proposalId_memberId: { proposalId, memberId: member.id } },

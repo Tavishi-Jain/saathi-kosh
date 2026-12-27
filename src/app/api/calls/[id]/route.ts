@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ACTIVE_CALL_STATUSES, callMemberFromRequest, DEMO_GROUP_KEY } from "@/lib/calls";
 import { prisma } from "@/lib/db";
 import { errorResponse, readJson } from "@/lib/http";
+import { requireUser } from "@/lib/auth";
 
 export const runtime = "nodejs";
 
@@ -10,8 +11,9 @@ const actionSchema = z.object({ action: z.enum(["accept", "decline", "hangup", "
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    await requireUser(request);
     const member = await callMemberFromRequest(request);
-    if (!member) return NextResponse.json({ error: "Select a valid demo group member first." }, { status: 401 });
+    if (!member) return NextResponse.json({ error: "This account is not linked to a group member." }, { status: 403 });
     const { id } = await params;
     const { action } = actionSchema.parse(await readJson(request));
     const call = await prisma.callInvitation.findFirst({

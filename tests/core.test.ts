@@ -1,10 +1,15 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { createHash, randomBytes } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { POST as login } from "../src/app/api/auth/login/route";
+import { GET as getSession } from "../src/app/api/auth/session/route";
+import { POST as logout } from "../src/app/api/auth/logout/route";
 import { GET as getAudit } from "../src/app/api/audit/route";
 import { GET as getTransactions, POST as confirmEntries } from "../src/app/api/transactions/route";
 import { POST as cancelTransaction } from "../src/app/api/transactions/[id]/cancel/route";
 import { POST as transcribe } from "../src/app/api/voice/transcribe/route";
 import { GET as getReconciliation } from "../src/app/api/reconciliation/route";
 import { POST as castVote } from "../src/app/api/loans/[id]/vote/route";
+import { POST as disburseLoan } from "../src/app/api/loans/[id]/disburse/route";
 import { GET as getDashboard } from "../src/app/api/dashboard/route";
 import { POST as importBankData } from "../src/app/api/reconciliation/import/route";
 import { POST as parseLoan } from "../src/app/api/loans/parse/route";
@@ -24,7 +29,129 @@ import {
   reconcileEntries,
 } from "../src/lib/domain";
 
+const sessionTokens = new Map<string, string>();
+
+function request(
+  url: string,
+  method = "GET",
+  body?: unknown,
+  username: string | null = "sunita",
+) {
+  const headers = new Headers();
+  if (username) {
+    const token = sessionTokens.get(username.toLocaleLowerCase("en-US"));
+    if (token) headers.set("Cookie", `saathi_session=${token}`);
+  }
+  if (!["GET", "HEAD", "OPTIONS"].includes(method)) headers.set("Origin", new URL(url).origin);
+  let payload: BodyInit | undefined;
+  if (body instanceof FormData) payload = body;
+  else if (body !== undefined) {
+    headers.set("Content-Type", "application/json");
+    payload = JSON.stringify(body);
+  }
+  return new Request(url, { method, headers, ...(payload === undefined ? {} : { body: payload }) });
+}
+
+beforeAll(async () => {
+  const users = await prisma.authUser.findMany({ select: { id: true, username: true } });
+  for (const user of users) {
+    const token = randomBytes(32).toString("base64url");
+    sessionTokens.set(user.username, token);
+    await prisma.authSession.create({
+      data: {
+        tokenHash: createHash("sha256").update(token).digest("hex"),
+        userId: user.id,
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      },
+    });
+  }
+});
+
 describe("Saathi Kosh deterministic business rules", () => {
+  it("authenticates with the configured demo password and revokes sessions on logout", async () => {
+    const password = process.env.DEMO_LOGIN_PASSWORD;
+    if (!password) throw new Error("The test demo password must be configured.");
+    const signedIn = await login(request("http://localhost/api/auth/login", "POST", { username: " SUNITA ", password }, null));
+    expect(signedIn.status).toBe(200);
+    const cookie = signedIn.headers.get("set-cookie");
+    expect(cookie).toContain("HttpOnly");
+    expect(cookie).toContain("SameSite=strict");
+    const token = cookie?.match(/saathi_session=([^;]+)/)?.[1];
+    if (!token) throw new Error("Login did not return a session cookie.");
+    const sessionRequest = new Request("http://localhost/api/auth/session", { headers: { Cookie: `saathi_session=${token}` } });
+    expect(await (await getSession(sessionRequest)).json()).toMatchObject({ user: { username: "sunita", role: "TREASURER" } });
+    expect((await logout(request("http://localhost/api/auth/logout", "POST", undefined, null))).status).toBe(200);
+    const revoked = await logout(new Request("http://localhost/api/auth/logout", {
+      method: "POST",
+      headers: { Cookie: `saathi_session=${token}`, Origin: "http://localhost" },
+    }));
+    expect(revoked.status).toBe(200);
+    expect((await getSession(sessionRequest).then((response) => response.json())).user).toBeNull();
+    const expiredToken = randomBytes(32).toString("base64url");
+    const admin = await prisma.authUser.findUniqueOrThrow({ where: { username: "admin" }, select: { id: true } });
+    await prisma.authSession.create({
+      data: {
+        tokenHash: createHash("sha256").update(expiredToken).digest("hex"),
+        userId: admin.id,
+        expiresAt: new Date(Date.now() - 1_000),
+      },
+    });
+    const expired = await getSession(new Request("http://localhost/api/auth/session", {
+      headers: { Cookie: `saathi_session=${expiredToken}` },
+    }));
+    expect((await expired.json()).user).toBeNull();
+  });
+
+  it("denies anonymous and cross-origin requests, blocks member impersonation, and throttles login failures", async () => {
+    const anonymous = await getDashboard(request("http://localhost/api/dashboard", "GET", undefined, null));
+    expect(anonymous.status).toBe(401);
+
+    const sunitaToken = sessionTokens.get("sunita");
+    const crossOrigin = await confirmEntries(new Request("http://localhost/api/transactions", {
+      method: "POST",
+      headers: {
+        Cookie: `saathi_session=${sunitaToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ requestId: "cross-origin-write", entries: [] }),
+    }));
+    expect(crossOrigin.status).toBe(403);
+
+    const before = await prisma.transactionEntry.count();
+    const impersonation = await confirmEntries(request("http://localhost/api/transactions", "POST", {
+      requestId: "member-impersonation",
+      entries: [{
+        memberName: "Sunita",
+        type: "DEPOSIT",
+        amountPaise: 100,
+        occurredAt: new Date().toISOString(),
+        description: "Must not be recorded as another member",
+      }],
+    }, "meena"));
+    expect(impersonation.status).toBe(403);
+    expect(await prisma.transactionEntry.count()).toBe(before);
+
+    await prisma.loginAttempt.deleteMany({ where: { username: "throttle-test" } });
+    const failed = () => login(request("http://localhost/api/auth/login", "POST", { username: "throttle-test", password: "wrong" }, null));
+    for (let attempt = 0; attempt < 4; attempt += 1) expect((await failed()).status).toBe(401);
+    expect((await failed()).status).toBe(429);
+    expect((await failed()).status).toBe(429);
+
+    await prisma.loginAttempt.deleteMany({ where: { username: "concurrent-throttle-test" } });
+    await prisma.loginAttempt.create({
+      data: { username: "expired-throttle-test", attemptedAt: new Date(Date.now() - 16 * 60 * 1000) },
+    });
+    const concurrentFailures = await Promise.all(Array.from({ length: 12 }, () =>
+      login(request("http://localhost/api/auth/login", "POST", {
+        username: "concurrent-throttle-test",
+        password: "wrong",
+      }, null))));
+    expect(concurrentFailures.filter((response) => response.status === 401)).toHaveLength(4);
+    expect(concurrentFailures.filter((response) => response.status === 429)).toHaveLength(8);
+    expect(await prisma.loginAttempt.count({ where: { username: "concurrent-throttle-test" } })).toBe(5);
+    expect(await prisma.loginAttempt.count({ where: { username: "expired-throttle-test" } })).toBe(0);
+  });
+
   it("recognizes spoken loan approval and decline responses in English and Hindi", () => {
     expect(parseLoanVoteResponse("Yes, I approve")).toBe("YES");
     expect(parseLoanVoteResponse("हाँ")).toBe("YES");
@@ -41,7 +168,7 @@ describe("Saathi Kosh deterministic business rules", () => {
     const before = await prisma.transactionEntry.count();
     const form = new FormData();
     form.set("text", "Aaj Sunita ne paanch sau jama kiye, Rekha ne apne loan ki ek hazaar ki kist di, aur Meena ne teen sau jama kiye.");
-    const response = await transcribe(new Request("http://localhost/api/voice/transcribe", { method: "POST", body: form }));
+    const response = await transcribe(request("http://localhost/api/voice/transcribe", "POST", form));
     const result = await response.json();
     expect(response.status).toBe(200);
     expect(result.entries.map((entry: { memberName: string; type: string; amountPaise: number }) =>
@@ -66,6 +193,9 @@ describe("Saathi Kosh deterministic business rules", () => {
     const ambiguous = parseTransactionTranscript("Sunita ने 2026 तारीख़ पर 500 जमा किए", ["Sunita"]);
     expect(ambiguous.entries).toHaveLength(0);
     expect(ambiguous.unresolved[0]).toContain("राशि स्पष्ट नहीं");
+    const conflicting = parseTransactionTranscript("Sunita deposited and withdrew 500", ["Sunita"]);
+    expect(conflicting.entries).toHaveLength(0);
+    expect(conflicting.unresolved[0]).toContain("एक से अधिक लेन-देन प्रकार");
   });
 
   it("keeps a spoken loan request from becoming a confirmed loan disbursement", async () => {
@@ -75,42 +205,25 @@ describe("Saathi Kosh deterministic business rules", () => {
     expect(parsedEntry.entries).toHaveLength(0);
     expect(parsedEntry.unresolved[0]).toContain("ऋण अनुरोध है");
 
-    const request = new Request("http://localhost/api/loans/parse", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ transcript: note }),
-    });
-    const response = await parseLoan(request);
+    const response = await parseLoan(request("http://localhost/api/loans/parse", "POST", { transcript: note }));
     const result = await response.json();
     expect(result).toMatchObject({
       parsed: true,
       proposal: { memberName: "Meena", amountPaise: 1_500_000, emergency: false },
     });
-    const emergency = await parseLoan(new Request("http://localhost/api/loans/parse", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ transcript: "Sunita needs an emergency loan of 20000 rupees for medical treatment." }),
-    }));
+    const emergency = await parseLoan(request("http://localhost/api/loans/parse", "POST", { transcript: "Sunita needs an emergency loan of 20000 rupees for medical treatment." }));
     expect((await emergency.json()).proposal).toMatchObject({
       memberName: "Sunita",
       amountPaise: 2_000_000,
       emergency: true,
     });
-    const speechGroupedAmount = await parseLoan(new Request("http://localhost/api/loans/parse", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ transcript: "Sunita needs a medical emergency loan of rupees 20 000 for treatment." }),
-    }));
+    const speechGroupedAmount = await parseLoan(request("http://localhost/api/loans/parse", "POST", { transcript: "Sunita needs a medical emergency loan of rupees 20 000 for treatment." }));
     expect((await speechGroupedAmount.json()).proposal).toMatchObject({
       memberName: "Sunita",
       amountPaise: 2_000_000,
       emergency: true,
     });
-    const hindiEmergency = await parseLoan(new Request("http://localhost/api/loans/parse", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ transcript: "सुनीता को इलाज के लिए आपातकालीन ऋण 20,000 रुपये चाहिए।" }),
-    }));
+    const hindiEmergency = await parseLoan(request("http://localhost/api/loans/parse", "POST", { transcript: "सुनीता को इलाज के लिए आपातकालीन ऋण 20,000 रुपये चाहिए।" }));
     expect((await hindiEmergency.json()).proposal).toMatchObject({
       memberName: "Sunita",
       amountPaise: 2_000_000,
@@ -173,9 +286,10 @@ describe("Saathi Kosh deterministic business rules", () => {
   });
 
   it("explains seeded matches, missing credits, unmatched ledger rows and duplicate bank rows", async () => {
-    const response = await getReconciliation();
+    const response = await getReconciliation(request("http://localhost/api/reconciliation"));
     const result = await response.json();
-    expect(result.matches.length).toBeGreaterThanOrEqual(2);
+    expect(result.matches.length).toBeGreaterThanOrEqual(1);
+    expect(result.needsReview.length).toBeGreaterThanOrEqual(1);
     expect(result.unmatchedBank.some((item: { bank: { externalId: string } }) => item.bank.externalId === "BANK-1003")).toBe(true);
     expect(result.unmatchedLedger.length).toBeGreaterThanOrEqual(1);
     expect(result.potentialDuplicates.some((item: { first: { externalId: string }; duplicate: { externalId: string } }) =>
@@ -183,7 +297,7 @@ describe("Saathi Kosh deterministic business rules", () => {
   });
 
   it("calculates the seeded cash, loan balance and installment schedule on the backend", async () => {
-    const response = await getDashboard();
+    const response = await getDashboard(request("http://localhost/api/dashboard"));
     const result = await response.json();
     expect(result.balancePaise).toBe(3_680_000);
     expect(result.outstandingLoansPaise).toBe(900_000);
@@ -191,11 +305,7 @@ describe("Saathi Kosh deterministic business rules", () => {
   });
 
   it("routes supported voice-query intents to deterministic ledger answers and clarifies unsupported periods", async () => {
-    const ask = (query: string) => queryGroup(new Request("http://localhost/api/voice/query", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query }),
-    }));
+    const ask = (query: string) => queryGroup(request("http://localhost/api/voice/query", "POST", { query }));
     const weekly = await (await ask("Is hafte kitna jama hua?")).json();
     expect(weekly.answer).toContain(new Date().getDay() === 0 ? "₹300" : "₹800");
     expect(weekly.answer).not.toContain("₹36,800");
@@ -207,11 +317,7 @@ describe("Saathi Kosh deterministic business rules", () => {
     const unsupportedPeriod = await (await ask("Pichhle hafte kitna jama hua?")).json();
     expect(unsupportedPeriod.needsClarification).toBe(true);
 
-    const english = await queryGroup(new Request("http://localhost/api/voice/query", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query: "How much is the group balance?", language: "en" }),
-    }));
+    const english = await queryGroup(request("http://localhost/api/voice/query", "POST", { query: "How much is the group balance?", language: "en" }));
     const englishAnswer = await english.json();
     expect(englishAnswer.answer).toContain("calculated group balance");
     expect(englishAnswer.answer).toContain("₹36,800");
@@ -227,43 +333,39 @@ describe("Saathi Kosh deterministic business rules", () => {
     process.env.LIVEKIT_API_KEY = "test-api-key";
     process.env.LIVEKIT_API_SECRET = "test-secret-never-used-outside-tests";
     const member = async (name: string) => prisma.member.findUniqueOrThrow({ where: { name }, select: { id: true } });
-    const request = (url: string, actor: string, method = "POST", body?: unknown) => new Request(url, {
-      method,
-      headers: { "x-demo-actor": actor, ...(body ? { "Content-Type": "application/json" } : {}) },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    });
+    const callRequest = (url: string, username: string, method = "POST", body?: unknown) => request(url, method, body, username);
     try {
-      const unauthorized = await createCall(request("http://localhost/api/calls", "Not a member", "POST", { calleeId: (await member("Meena")).id }));
+      const unauthorized = await createCall(callRequest("http://localhost/api/calls", "Not a member", "POST", { calleeId: (await member("Meena")).id }));
       expect(unauthorized.status).toBe(401);
-      const nonmemberTarget = await createCall(request("http://localhost/api/calls", "Sunita", "POST", { calleeId: `c${"a".repeat(24)}` }));
+      const nonmemberTarget = await createCall(callRequest("http://localhost/api/calls", "Sunita", "POST", { calleeId: `c${"a".repeat(24)}` }));
       expect(nonmemberTarget.status).toBe(404);
 
       const calleeId = (await member("Meena")).id;
-      const created = await createCall(request("http://localhost/api/calls", "Sunita", "POST", { calleeId }));
+      const created = await createCall(callRequest("http://localhost/api/calls", "Sunita", "POST", { calleeId }));
       expect(created.status).toBe(201);
       const { call } = await created.json();
       expect(call.status).toBe("RINGING");
       expect(call.roomName).not.toContain("Sunita");
       expect(call.roomName).not.toContain("Meena");
-      const recipientInbox = await listCalls(request("http://localhost/api/calls", "Meena", "GET"));
+      const recipientInbox = await listCalls(callRequest("http://localhost/api/calls", "Meena", "GET"));
       expect((await recipientInbox.json()).calls[0]).toMatchObject({ id: call.id, status: "RINGING" });
 
-      const callerCannotAccept = await updateCall(request(`http://localhost/api/calls/${call.id}`, "Sunita", "PATCH", { action: "accept" }), { params: Promise.resolve({ id: call.id }) });
+      const callerCannotAccept = await updateCall(callRequest(`http://localhost/api/calls/${call.id}`, "Sunita", "PATCH", { action: "accept" }), { params: Promise.resolve({ id: call.id }) });
       expect(callerCannotAccept.status).toBe(403);
-      const unauthorizedToken = await getCallToken(request(`http://localhost/api/calls/${call.id}/token`, "Kavita"), { params: Promise.resolve({ id: call.id }) });
+      const unauthorizedToken = await getCallToken(callRequest(`http://localhost/api/calls/${call.id}/token`, "Kavita"), { params: Promise.resolve({ id: call.id }) });
       expect(unauthorizedToken.status).toBe(403);
-      const callerCannotJoinBeforeAcceptance = await getCallToken(request(`http://localhost/api/calls/${call.id}/token`, "Sunita"), { params: Promise.resolve({ id: call.id }) });
+      const callerCannotJoinBeforeAcceptance = await getCallToken(callRequest(`http://localhost/api/calls/${call.id}/token`, "Sunita"), { params: Promise.resolve({ id: call.id }) });
       expect(callerCannotJoinBeforeAcceptance.status).toBe(403);
 
-      const duplicate = await createCall(request("http://localhost/api/calls", "Sunita", "POST", { calleeId: (await member("Rekha")).id }));
+      const duplicate = await createCall(callRequest("http://localhost/api/calls", "Sunita", "POST", { calleeId: (await member("Rekha")).id }));
       expect(duplicate.status).toBe(409);
-      const busyCallee = await createCall(request("http://localhost/api/calls", "Kavita", "POST", { calleeId }));
+      const busyCallee = await createCall(callRequest("http://localhost/api/calls", "Kavita", "POST", { calleeId }));
       expect(busyCallee.status).toBe(409);
-      const accepted = await updateCall(request(`http://localhost/api/calls/${call.id}`, "Meena", "PATCH", { action: "accept" }), { params: Promise.resolve({ id: call.id }) });
+      const accepted = await updateCall(callRequest(`http://localhost/api/calls/${call.id}`, "Meena", "PATCH", { action: "accept" }), { params: Promise.resolve({ id: call.id }) });
       expect(accepted.status).toBe(200);
-      const callerToken = await getCallToken(request(`http://localhost/api/calls/${call.id}/token`, "Sunita"), { params: Promise.resolve({ id: call.id }) });
-      const calleeToken = await getCallToken(request(`http://localhost/api/calls/${call.id}/token`, "Meena"), { params: Promise.resolve({ id: call.id }) });
-      const outsiderToken = await getCallToken(request(`http://localhost/api/calls/${call.id}/token`, "Kavita"), { params: Promise.resolve({ id: call.id }) });
+      const callerToken = await getCallToken(callRequest(`http://localhost/api/calls/${call.id}/token`, "Sunita"), { params: Promise.resolve({ id: call.id }) });
+      const calleeToken = await getCallToken(callRequest(`http://localhost/api/calls/${call.id}/token`, "Meena"), { params: Promise.resolve({ id: call.id }) });
+      const outsiderToken = await getCallToken(callRequest(`http://localhost/api/calls/${call.id}/token`, "Kavita"), { params: Promise.resolve({ id: call.id }) });
       expect(callerToken.status).toBe(200);
       expect(calleeToken.status).toBe(200);
       expect(outsiderToken.status).toBe(403);
@@ -279,35 +381,35 @@ describe("Saathi Kosh deterministic business rules", () => {
       expect(tokenResult.url).toBe("wss://demo.livekit.cloud");
       expect(JSON.stringify(tokenResult)).not.toContain("test-secret-never-used-outside-tests");
 
-      const outsider = await updateCall(request(`http://localhost/api/calls/${call.id}`, "Kavita", "PATCH", { action: "hangup" }), { params: Promise.resolve({ id: call.id }) });
+      const outsider = await updateCall(callRequest(`http://localhost/api/calls/${call.id}`, "Kavita", "PATCH", { action: "hangup" }), { params: Promise.resolve({ id: call.id }) });
       expect(outsider.status).toBe(403);
-      await markCallConnected(request(`http://localhost/api/calls/${call.id}/connected`, "Sunita"), { params: Promise.resolve({ id: call.id }) });
-      await markCallConnected(request(`http://localhost/api/calls/${call.id}/connected`, "Meena"), { params: Promise.resolve({ id: call.id }) });
+      await markCallConnected(callRequest(`http://localhost/api/calls/${call.id}/connected`, "Sunita"), { params: Promise.resolve({ id: call.id }) });
+      await markCallConnected(callRequest(`http://localhost/api/calls/${call.id}/connected`, "Meena"), { params: Promise.resolve({ id: call.id }) });
       expect((await prisma.callInvitation.findUniqueOrThrow({ where: { id: call.id } })).status).toBe("ACCEPTED");
-      const outsiderAudioReady = await markRemoteAudioReady(request(`http://localhost/api/calls/${call.id}/media-ready`, "Kavita"), { params: Promise.resolve({ id: call.id }) });
+      const outsiderAudioReady = await markRemoteAudioReady(callRequest(`http://localhost/api/calls/${call.id}/media-ready`, "Kavita"), { params: Promise.resolve({ id: call.id }) });
       expect(outsiderAudioReady.status).toBe(403);
-      const callerAudioReady = await markRemoteAudioReady(request(`http://localhost/api/calls/${call.id}/media-ready`, "Sunita"), { params: Promise.resolve({ id: call.id }) });
+      const callerAudioReady = await markRemoteAudioReady(callRequest(`http://localhost/api/calls/${call.id}/media-ready`, "Sunita"), { params: Promise.resolve({ id: call.id }) });
       expect((await callerAudioReady.json()).status).toBe("ACCEPTED");
-      const calleeAudioReady = await markRemoteAudioReady(request(`http://localhost/api/calls/${call.id}/media-ready`, "Meena"), { params: Promise.resolve({ id: call.id }) });
+      const calleeAudioReady = await markRemoteAudioReady(callRequest(`http://localhost/api/calls/${call.id}/media-ready`, "Meena"), { params: Promise.resolve({ id: call.id }) });
       expect((await calleeAudioReady.json()).status).toBe("CONNECTED");
       expect((await prisma.callInvitation.findUniqueOrThrow({ where: { id: call.id } })).status).toBe("CONNECTED");
 
-      const hungUp = await updateCall(request(`http://localhost/api/calls/${call.id}`, "Meena", "PATCH", { action: "hangup" }), { params: Promise.resolve({ id: call.id }) });
+      const hungUp = await updateCall(callRequest(`http://localhost/api/calls/${call.id}`, "Meena", "PATCH", { action: "hangup" }), { params: Promise.resolve({ id: call.id }) });
       expect(hungUp.status).toBe(200);
-      const callerCalls = await listCalls(request("http://localhost/api/calls", "Sunita", "GET"));
+      const callerCalls = await listCalls(callRequest("http://localhost/api/calls", "Sunita", "GET"));
       expect((await callerCalls.json()).calls[0].status).toBe("ENDED");
 
-      const abandoned = await createCall(request("http://localhost/api/calls", "Sunita", "POST", { calleeId: (await member("Rekha")).id }));
+      const abandoned = await createCall(callRequest("http://localhost/api/calls", "Sunita", "POST", { calleeId: (await member("Rekha")).id }));
       const { call: abandonedCall } = await abandoned.json();
-      await updateCall(request(`http://localhost/api/calls/${abandonedCall.id}`, "Rekha", "PATCH", { action: "accept" }), { params: Promise.resolve({ id: abandonedCall.id }) });
+      await updateCall(callRequest(`http://localhost/api/calls/${abandonedCall.id}`, "Rekha", "PATCH", { action: "accept" }), { params: Promise.resolve({ id: abandonedCall.id }) });
       await prisma.callInvitation.update({
         where: { id: abandonedCall.id },
         data: {
           acceptedAt: new Date(Date.now() - 120_000),
         },
       });
-      await markCallConnected(request(`http://localhost/api/calls/${abandonedCall.id}/connected`, "Sunita"), { params: Promise.resolve({ id: abandonedCall.id }) });
-      const expiredCallList = await listCalls(request("http://localhost/api/calls", "Sunita", "GET"));
+      await markCallConnected(callRequest(`http://localhost/api/calls/${abandonedCall.id}/connected`, "Sunita"), { params: Promise.resolve({ id: abandonedCall.id }) });
+      const expiredCallList = await listCalls(callRequest("http://localhost/api/calls", "Sunita", "GET"));
       expect((await expiredCallList.json()).calls[0]).toMatchObject({ id: abandonedCall.id, status: "FAILED" });
     } finally {
       if (previous.url === undefined) delete process.env.LIVEKIT_URL;
@@ -325,10 +427,8 @@ describe("Saathi Kosh deterministic business rules", () => {
     process.env.LIVEKIT_API_KEY = "your-livekit-api-key";
     process.env.LIVEKIT_API_SECRET = "your-livekit-api-secret";
     try {
-      const response = await createCall(new Request("http://localhost/api/calls", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-demo-actor": "Sunita" },
-        body: JSON.stringify({ calleeId: (await prisma.member.findUniqueOrThrow({ where: { name: "Meena" } })).id }),
+      const response = await createCall(request("http://localhost/api/calls", "POST", {
+        calleeId: (await prisma.member.findUniqueOrThrow({ where: { name: "Meena" } })).id,
       }));
       expect(response.status).toBe(503);
       expect((await response.json()).error).toContain("not configured");
@@ -344,7 +444,7 @@ describe("Saathi Kosh deterministic business rules", () => {
 
   it("imports the bundled simulated statement without duplicate rows", async () => {
     const before = await prisma.bankRecord.count();
-    const response = await importBankData(new Request("http://localhost/api/reconciliation/import", { method: "POST" }));
+    const response = await importBankData(request("http://localhost/api/reconciliation/import", "POST"));
     expect(response.status).toBe(200);
     expect((await response.json()).imported).toBe(0);
     expect(await prisma.bankRecord.count()).toBe(before);
@@ -374,24 +474,21 @@ describe("Saathi Kosh deterministic business rules", () => {
         description: "Integration test deposit",
       }],
     };
-    const makeRequest = () => new Request("http://localhost/api/transactions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-demo-actor": "Sunita" },
-      body: JSON.stringify(input),
-    });
-    const first = await confirmEntries(makeRequest());
-    const second = await confirmEntries(makeRequest());
+    const makeRequest = () => request("http://localhost/api/transactions", "POST", input);
+    const [first, second] = await Promise.all([confirmEntries(makeRequest()), confirmEntries(makeRequest())]);
     expect(first.status).toBe(201);
     expect(second.status).toBe(201);
     expect(await prisma.transactionEntry.count()).toBe(initialCount + 1);
-    const afterConfirm = await getTransactions(new Request("http://localhost/api/transactions"));
+    const conflictingReplay = await confirmEntries(request("http://localhost/api/transactions", "POST", {
+      ...input,
+      entries: [{ ...input.entries[0]!, amountPaise: 12_346 }],
+    }));
+    expect(conflictingReplay.status).toBe(409);
+    expect(await prisma.transactionEntry.count()).toBe(initialCount + 1);
+    const afterConfirm = await getTransactions(request("http://localhost/api/transactions"));
     expect((await afterConfirm.json()).balancePaise).toBe(3_692_345);
     const createdEntry = await prisma.transactionEntry.findUniqueOrThrow({ where: { idempotencyKey: "test-confirmation-idempotent-01:0" } });
-    const cancelRequest = (reason: string) => new Request(`http://localhost/api/transactions/${createdEntry.id}/cancel`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-demo-actor": "Sunita" },
-      body: JSON.stringify({ reason }),
-    });
+    const cancelRequest = (reason: string) => request(`http://localhost/api/transactions/${createdEntry.id}/cancel`, "POST", { reason });
     expect((await cancelTransaction(cancelRequest("  " ), { params: Promise.resolve({ id: createdEntry.id }) })).status).toBe(400);
     const cancelled = await cancelTransaction(cancelRequest("Duplicate entry"), { params: Promise.resolve({ id: createdEntry.id }) });
     expect(cancelled.status).toBe(200);
@@ -403,18 +500,25 @@ describe("Saathi Kosh deterministic business rules", () => {
     const retained = await prisma.transactionEntry.findUnique({ where: { id: createdEntry.id } });
     expect(retained).toMatchObject({ id: createdEntry.id, amountPaise: 12_345 });
     expect(retained?.cancelledAt).toBeInstanceOf(Date);
-    const afterCancel = await getTransactions(new Request("http://localhost/api/transactions"));
+    const afterCancel = await getTransactions(request("http://localhost/api/transactions"));
     expect((await afterCancel.json()).balancePaise).toBe(3_680_000);
+    const excessiveWithdrawal = await confirmEntries(request("http://localhost/api/transactions", "POST", {
+      requestId: "test-insufficient-cash",
+      entries: [{
+        memberName: "Sunita",
+        type: "WITHDRAWAL",
+        amountPaise: 5_000_000,
+        occurredAt: new Date().toISOString(),
+        description: "Must not overdraw group cash",
+      }],
+    }));
+    expect(excessiveWithdrawal.status).toBe(400);
     const repeatedCancellation = await cancelTransaction(cancelRequest("Duplicate entry"), { params: Promise.resolve({ id: createdEntry.id }) });
     expect(repeatedCancellation.status).toBe(400);
 
-    const proposal = await prisma.loanProposal.findFirstOrThrow();
+    const proposal = await prisma.loanProposal.findUniqueOrThrow({ where: { idempotencyKey: "seed-loan-15000" } });
     expect(proposal.amountPaise).toBe(1_500_000);
-    const voteRequest = () => new Request(`http://localhost/api/loans/${proposal.id}/vote`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ memberName: "Sunita", choice: "YES" }),
-    });
+    const voteRequest = () => request(`http://localhost/api/loans/${proposal.id}/vote`, "POST", { memberName: "Rekha", choice: "YES" });
     const firstVote = await castVote(voteRequest(), { params: Promise.resolve({ id: proposal.id }) });
     const repeatedVote = await castVote(voteRequest(), { params: Promise.resolve({ id: proposal.id }) });
     expect(firstVote.status).toBe(201);
@@ -423,17 +527,74 @@ describe("Saathi Kosh deterministic business rules", () => {
     expect((await prisma.loanProposal.findUniqueOrThrow({ where: { id: proposal.id } })).status).toBe("PENDING");
     let finalVoteResponse: Response | undefined;
     for (const memberName of ["Rekha", "Meena", "Kavita", "Pooja", "Asha", "Nirmala"]) {
-      finalVoteResponse = await castVote(new Request(`http://localhost/api/loans/${proposal.id}/vote`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ memberName, choice: "YES" }),
-      }), { params: Promise.resolve({ id: proposal.id }) });
+      finalVoteResponse = await castVote(request(`http://localhost/api/loans/${proposal.id}/vote`, "POST", { memberName: "Sunita", choice: "YES" }, memberName), { params: Promise.resolve({ id: proposal.id }) });
     }
     if (!finalVoteResponse) throw new Error("Expected the call sequence to cast member votes.");
     expect((await finalVoteResponse.json()).status).toBe("APPROVED");
     expect((await prisma.loanProposal.findUniqueOrThrow({ where: { id: proposal.id } })).status).toBe("APPROVED");
     const repeatedAfterClose = await castVote(voteRequest(), { params: Promise.resolve({ id: proposal.id }) });
     expect((await repeatedAfterClose.json()).duplicate).toBe(true);
+
+    const cashBeforeDisbursement = (await (await getTransactions(request("http://localhost/api/transactions"))).json()).balancePaise;
+    const disbursement = (amountPaise: number) => disburseLoan(request(`http://localhost/api/loans/${proposal.id}/disburse`, "POST", { amountPaise }), { params: Promise.resolve({ id: proposal.id }) });
+    const disbursed = await disbursement(proposal.amountPaise);
+    expect(disbursed.status).toBe(201);
+    const disbursedResult = await disbursed.json();
+    expect(disbursedResult).toMatchObject({ status: "DISBURSED", transaction: { type: "LOAN_DISBURSEMENT", loanProposalId: proposal.id } });
+    expect((await disbursement(proposal.amountPaise)).status).toBe(200);
+    expect((await (await getTransactions(request("http://localhost/api/transactions"))).json()).balancePaise).toBe(cashBeforeDisbursement - proposal.amountPaise);
+    const repayment = await confirmEntries(request("http://localhost/api/transactions", "POST", {
+      requestId: "test-loan-full-repayment",
+      entries: [{
+        memberName: "Meena",
+        type: "LOAN_REPAYMENT",
+        amountPaise: proposal.amountPaise,
+        loanProposalId: proposal.id,
+        occurredAt: new Date().toISOString(),
+        description: "Full demo repayment",
+      }],
+    }));
+    expect(repayment.status).toBe(201);
+    expect((await prisma.loanProposal.findUniqueOrThrow({ where: { id: proposal.id } })).status).toBe("CLOSED");
+    const repaymentResult = await repayment.json();
+    const repaymentTransaction = repaymentResult.transactions[0] as { id: string };
+    const cancelledRepayment = await cancelTransaction(
+      request(`http://localhost/api/transactions/${repaymentTransaction.id}/cancel`, "POST", { reason: "Reverse test repayment" }),
+      { params: Promise.resolve({ id: repaymentTransaction.id }) },
+    );
+    expect(cancelledRepayment.status).toBe(200);
+    expect((await prisma.loanProposal.findUniqueOrThrow({ where: { id: proposal.id } })).status).toBe("DISBURSED");
+    const repaymentAgain = await confirmEntries(request("http://localhost/api/transactions", "POST", {
+      requestId: "test-loan-full-repayment-again",
+      entries: [{
+        memberName: "Meena",
+        type: "LOAN_REPAYMENT",
+        amountPaise: proposal.amountPaise,
+        loanProposalId: proposal.id,
+        occurredAt: new Date().toISOString(),
+        description: "Repayment after reversal",
+      }],
+    }));
+    expect(repaymentAgain.status).toBe(201);
+    expect((await prisma.loanProposal.findUniqueOrThrow({ where: { id: proposal.id } })).status).toBe("CLOSED");
+    const balanceAfterRepayment = (await (await getTransactions(request("http://localhost/api/transactions"))).json()).balancePaise;
+    expect(balanceAfterRepayment).toBe(cashBeforeDisbursement);
+
+    const underfundedLoan = await prisma.loanProposal.create({
+      data: {
+        idempotencyKey: "test-underfunded-loan",
+        memberId: (await prisma.member.findUniqueOrThrow({ where: { name: "Meena" }, select: { id: true } })).id,
+        amountPaise: 5_000_000,
+        purpose: "Underfunded test loan",
+        status: "APPROVED",
+      },
+    });
+    const underfundedDisbursement = await disburseLoan(
+      request(`http://localhost/api/loans/${underfundedLoan.id}/disburse`, "POST", { amountPaise: underfundedLoan.amountPaise }),
+      { params: Promise.resolve({ id: underfundedLoan.id }) },
+    );
+    expect(underfundedDisbursement.status).toBe(409);
+    expect((await prisma.loanProposal.findUniqueOrThrow({ where: { id: underfundedLoan.id } })).status).toBe("APPROVED");
 
     const requester = await prisma.member.findUniqueOrThrow({ where: { name: "Sunita" } });
     const rejectedProposal = await prisma.loanProposal.create({
@@ -447,25 +608,43 @@ describe("Saathi Kosh deterministic business rules", () => {
     });
     let finalRejection: Response | undefined;
     for (const [index, memberName] of ["Sunita", "Rekha", "Meena", "Kavita", "Pooja", "Asha", "Nirmala"].entries()) {
-      finalRejection = await castVote(new Request(`http://localhost/api/loans/${rejectedProposal.id}/vote`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ memberName, choice: index === 0 ? "YES" : "NO" }),
-      }), { params: Promise.resolve({ id: rejectedProposal.id }) });
+      finalRejection = await castVote(request(`http://localhost/api/loans/${rejectedProposal.id}/vote`, "POST", { memberName: "Sunita", choice: index === 0 ? "YES" : "NO" }, memberName), { params: Promise.resolve({ id: rejectedProposal.id }) });
     }
     if (!finalRejection) throw new Error("Expected the call sequence to cast member votes.");
     expect((await finalRejection.json()).status).toBe("REJECTED");
     expect((await prisma.loanProposal.findUniqueOrThrow({ where: { id: rejectedProposal.id } })).status).toBe("REJECTED");
 
-    const beforeTamper = await getAudit();
+    const beforeTamper = await getAudit(request("http://localhost/api/audit"));
     expect((await beforeTamper.json()).verification.valid).toBe(true);
     const firstEvent = await prisma.auditEvent.findFirst({ orderBy: { sequence: "asc" } });
     if (!firstEvent) throw new Error("Seed audit record is missing.");
     await prisma.auditEvent.update({ where: { id: firstEvent.id }, data: { payload: `${firstEvent.payload} ` } });
-    const afterTamper = await getAudit();
+    const afterTamper = await getAudit(request("http://localhost/api/audit"));
     const verification = (await afterTamper.json()).verification;
     expect(verification.valid).toBe(false);
     expect(verification.firstInvalidSequence).toBe(firstEvent.sequence);
+    await prisma.auditEvent.update({ where: { id: firstEvent.id }, data: { payload: firstEvent.payload } });
+    expect((await (await getAudit(request("http://localhost/api/audit"))).json()).verification.valid).toBe(true);
+    const secondEvent = await prisma.auditEvent.findUniqueOrThrow({ where: { sequence: 2 } });
+    await prisma.auditEvent.delete({ where: { id: secondEvent.id } });
+    const gap = (await (await getAudit(request("http://localhost/api/audit"))).json()).verification;
+    expect(gap).toMatchObject({ valid: false, firstInvalidSequence: 2 });
+    await prisma.auditEvent.create({ data: secondEvent });
+    expect((await (await getAudit(request("http://localhost/api/audit"))).json()).verification.valid).toBe(true);
+
+    const lastEvent = await prisma.auditEvent.findFirstOrThrow({ orderBy: { sequence: "desc" } });
+    await prisma.auditEvent.delete({ where: { id: lastEvent.id } });
+    expect((await (await getAudit(request("http://localhost/api/audit"))).json()).verification).toMatchObject({
+      valid: false,
+      firstInvalidSequence: lastEvent.sequence,
+    });
+    await prisma.auditEvent.create({ data: lastEvent });
+    await prisma.auditEvent.deleteMany();
+    expect((await (await getAudit(request("http://localhost/api/audit"))).json()).verification).toMatchObject({
+      valid: false,
+      checked: 0,
+      firstInvalidSequence: 1,
+    });
   });
 });
 
