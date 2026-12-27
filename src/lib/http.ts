@@ -1,7 +1,16 @@
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 
+export class HttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 export function errorResponse(error: unknown) {
+  if (error instanceof HttpError) {
+    return NextResponse.json({ error: error.message }, { status: error.status });
+  }
   if (error instanceof ZodError) {
     return NextResponse.json({ error: "जमा की गई जानकारी जाँचें।", details: error.issues }, { status: 400 });
   }
@@ -22,9 +31,4 @@ export async function readJson(request: Request, limitBytes = 64_000) {
   } catch {
     throw new Error("अनुरोध का JSON सही नहीं है।");
   }
-}
-
-export function actorFrom(request: Request) {
-  const actor = request.headers.get("x-demo-actor")?.trim() ?? "Treasurer";
-  return actor.slice(0, 80) || "Treasurer";
 }

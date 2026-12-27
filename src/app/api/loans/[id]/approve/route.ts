@@ -1,14 +1,16 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { appendAudit } from "@/lib/audit";
-import { actorFrom, errorResponse } from "@/lib/http";
+import { errorResponse, HttpError } from "@/lib/http";
+import { requireMember, requireUser } from "@/lib/auth";
 
 export const runtime = "nodejs";
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const user = await requireUser(request, ["TREASURER", "CO_SIGNER"]);
+    const memberIdentity = requireMember(user);
     const { id } = await params;
-    const actor = actorFrom(request);
     const result = await prisma.$transaction(async (tx) => {
       const proposal = await tx.loanProposal.findUnique({
         where: { id },
@@ -20,8 +22,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         throw new Error("इस राशि के लिए समूह मतदान आवश्यक है।");
       }
       if (proposal.status !== "PENDING") throw new Error("यह प्रस्ताव अब लंबित नहीं है।");
-      const member = await tx.member.findUnique({ where: { name: actor } });
-      if (!member?.authorized) throw new Error("केवल अधिकृत कोषाध्यक्ष या सह-हस्ताक्षरकर्ता अनुमोदित कर सकते हैं।");
+      const member = await tx.member.findUnique({ where: { id: memberIdentity.id } });
+      if (!member?.authorized || !["Treasurer", "Co-signer"].includes(member.role)) {
+        throw new HttpError(403, "केवल अधिकृत कोषाध्यक्ष या सह-हस्ताक्षरकर्ता अनुमोदित कर सकते हैं।");
+      }
       const alreadyApproved = proposal.approvals.some((approval) => approval.memberId === member.id);
       if (alreadyApproved) return { duplicate: true, approvals: proposal.approvals, status: proposal.status };
       await tx.loanApproval.create({ data: { proposalId: proposal.id, memberId: member.id } });

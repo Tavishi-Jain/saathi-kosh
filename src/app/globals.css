@@ -23,6 +23,16 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid #93b8a6; outline-offset: 2px; }
 
 .app-shell { display: flex; min-height: 100vh; }
+.auth-shell { display: grid; min-height: 100vh; place-items: center; padding: 24px; background: radial-gradient(circle at 50% 20%, #edf4ee, var(--paper) 60%); }
+.auth-card { display: grid; width: min(100%, 410px); gap: 14px; border: 1px solid var(--line); border-radius: 16px; background: #fff; padding: 28px; box-shadow: 0 16px 48px #183f3510; }
+.auth-card .brand-mark { width: 46px; height: 46px; }
+.auth-card .eyebrow { margin: 0; color: #947646; }
+.auth-card h1 { font-size: 24px; }
+.auth-card > p:not(.eyebrow) { margin: 0; color: #78867d; line-height: 1.6; }
+.auth-card label { display: grid; gap: 6px; color: #58675e; font-size: 11px; font-weight: 650; }
+.auth-card input { width: 100%; min-height: 40px; border: 1px solid #e1e8e1; border-radius: 8px; padding: 8px 10px; }
+.auth-card > small { color: #939e96; font-size: 10px; }
+.auth-card nav { display: flex; gap: 14px; font-size: 11px; }
 .app-shell.lang-en { --serif: Georgia, serif; font-family: "Segoe UI", Arial, sans-serif; }
 .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 20; display: flex; width: 250px; flex-direction: column; background: #fff; border-right: 1px solid #ebeee9; padding: 25px 17px 16px; }
 .brand { display: flex; align-items: center; gap: 11px; padding: 0 6px 25px; }

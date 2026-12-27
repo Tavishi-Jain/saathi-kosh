@@ -3,12 +3,14 @@ import { prisma } from "@/lib/db";
 import { calculateBalance, formatINR } from "@/lib/domain";
 import { reconcileEntries } from "@/lib/domain";
 import { errorResponse, readJson } from "@/lib/http";
+import { requireUser } from "@/lib/auth";
 import { z } from "zod";
 
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
   try {
+    await requireUser(request);
     const { query, language = "hi" } = z.object({
       query: z.string().trim().min(1).max(500),
       language: z.enum(["hi", "en"]).optional(),
@@ -60,6 +62,7 @@ export async function POST(request: Request) {
       const flagged = [
         ...result.unmatchedBank.map((item) => `${item.bank.description} ${formatINR(item.bank.amountPaise)}`),
         ...result.mismatches.map((item) => `बैंक ${formatINR(item.bank.amountPaise)} और बही ${formatINR(item.ledger.amountPaise)} की राशि/जानकारी जाँचें`),
+        ...result.needsReview.map((item) => `${item.bank.description} ${formatINR(item.bank.amountPaise)} के लिए कई संभावित बही प्रविष्टियाँ हैं`),
       ];
       answer = flagged.length
         ? english

@@ -12,13 +12,13 @@ const documents: Record<DocumentKind, { title: string; introHi: string; introEn:
     sections: [
       {
         title: "डेमो डेटा और पहचान | Demo data and identity",
-        hi: "समूह, सदस्य, बही, बैंक मिलान और ऋण मतदान के नमूने काल्पनिक हैं। सदस्य चुनने का विकल्प लॉगिन या पहचान सत्यापन नहीं है।",
-        en: "The sample group, members, ledger, bank reconciliation and loan votes are fictional. The member selector is not a login or identity check.",
+        hi: "समूह, सदस्य, बही, बैंक मिलान और ऋण मतदान के नमूने काल्पनिक हैं। लॉगिन पोर्टफोलियो डेमो के लिए है, वास्तविक पहचान सत्यापन या उत्पादन-तैयार खाता प्रणाली नहीं।",
+        en: "The sample group, members, ledger, bank reconciliation and loan votes are fictional. Login is for the portfolio demo, not real identity verification or a production-ready account system.",
       },
       {
         title: "डेटा कहाँ रखा जाता है | Where data is stored",
-        hi: "इस डेमो में दर्ज जानकारी ऐप के SQLite डेटाबेस में रहती है। स्थानीय सेटअप में यह prisma/dev.db फ़ाइल है। तैनात ऐप में इसका स्थान होस्टिंग सेटअप पर निर्भर करेगा। भूमिका चुनने की पसंद ब्राउज़र के local storage में रहती है।",
-        en: "Entries are stored in the app's SQLite database. In a local setup, this is prisma/dev.db. On a deployment, storage depends on the hosting configuration. The selected demo role is stored in browser local storage.",
+        hi: "इस डेमो में दर्ज जानकारी ऐप के SQLite डेटाबेस में रहती है। स्थानीय सेटअप में यह prisma/dev.db फ़ाइल है। पासवर्ड का हैश रखा जाता है; सत्र कुकी HttpOnly है। तैनात ऐप में सुरक्षा और डेटा-सुरक्षा होस्टिंग सेटअप पर निर्भर करेगी।",
+        en: "Entries are stored in the app's SQLite database. In a local setup, this is prisma/dev.db. Passwords are stored as hashes and the session cookie is HttpOnly. On a deployment, security and data durability depend on the hosting configuration.",
       },
       {
         title: "आवाज़ और बाहरी सेवाएँ | Voice and external services",
@@ -27,8 +27,8 @@ const documents: Record<DocumentKind, { title: string; introHi: string; introEn:
       },
       {
         title: "सुरक्षा और हटाना | Security and deletion",
-        hi: "API कुंजियाँ सर्वर पर रखी जानी चाहिए। डेमो में प्रमाणित उपयोगकर्ता खाते नहीं हैं, इसलिए डेटाबेस को निजी या सुरक्षित सदस्य रिकॉर्ड न मानें। स्थानीय नमूना डेटा हटाने के निर्देश README में हैं; ब्राउज़र की भूमिका पसंद हटाने के लिए साइट डेटा साफ़ करें।",
-        en: "API keys should remain server-side. The demo has no authenticated user accounts, so its database must not be treated as private or secure member records. The README explains how to delete local sample data; clear the site's browser data to remove the saved role.",
+        hi: "API कुंजियाँ सर्वर पर रखें। लॉगिन और भूमिका-जाँच डेमो सुरक्षा सीमाएँ हैं, स्वतंत्र सुरक्षा प्रमाणन नहीं। SQLite फ़ाइल स्थानीय है और साझा/उच्च-उपलब्धता भंडारण नहीं। नमूना डेटा को स्पष्ट RESET_DEMO_DATA=1 के बिना seed करने पर मौजूदा रिकॉर्ड नहीं मिटते।",
+        en: "Keep API keys server-side. Login and role checks are demo security controls, not independent security certification. The SQLite file is local, not shared or highly available storage. Seeding preserves existing records unless RESET_DEMO_DATA=1 is explicitly set.",
       },
       {
         title: "वास्तविक उपयोग से पहले | Before real-world use",
@@ -54,8 +54,8 @@ const documents: Record<DocumentKind, { title: string; introHi: string; introEn:
       },
       {
         title: "पहचान और सामग्री | Identity and content",
-        hi: "डेमो पहचान चयनकर्ता किसी व्यक्ति की पहचान सत्यापित नहीं करता। वास्तविक Aadhaar, बैंक विवरण, पासवर्ड या संवेदनशील जानकारी न दें।",
-        en: "The demo identity selector does not verify anyone's identity. Do not submit real Aadhaar, bank details, passwords or other sensitive information.",
+        hi: "डेमो लॉगिन किसी व्यक्ति की वास्तविक पहचान सत्यापित नहीं करता और सभी seed खातों का पासवर्ड समान होता है। वास्तविक Aadhaar, बैंक विवरण, पासवर्ड या संवेदनशील जानकारी न दें।",
+        en: "Demo login does not verify anyone's real identity, and all seeded accounts share the configured demo password. Do not submit real Aadhaar, bank details, passwords or other sensitive information.",
       },
       {
         title: "बाहरी सेवाएँ | External services",

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { ACTIVE_CALL_STATUSES, callMemberFromRequest, DEMO_GROUP_KEY, liveKitConfigured } from "@/lib/calls";
 import { prisma } from "@/lib/db";
 import { errorResponse, readJson } from "@/lib/http";
+import { requireUser } from "@/lib/auth";
 
 export const runtime = "nodejs";
 
@@ -13,8 +14,10 @@ const activeCallWhere = {
 };
 
 export async function GET(request: Request) {
+  try {
+  await requireUser(request);
   const member = await callMemberFromRequest(request);
-  if (!member) return NextResponse.json({ error: "Select a valid demo group member first." }, { status: 401 });
+  if (!member) return NextResponse.json({ error: "This account is not linked to a group member." }, { status: 403 });
 
   const ringingExpiry = new Date(Date.now() - 90_000);
   const joiningExpiry = new Date(Date.now() - 90_000);
@@ -61,12 +64,16 @@ export async function GET(request: Request) {
     take: 5,
   });
   return NextResponse.json({ calls, configured: liveKitConfigured() });
+  } catch (error) {
+    return errorResponse(error);
+  }
 }
 
 export async function POST(request: Request) {
   try {
+    await requireUser(request);
     const caller = await callMemberFromRequest(request);
-    if (!caller) return NextResponse.json({ error: "Select a valid demo group member first." }, { status: 401 });
+    if (!caller) return NextResponse.json({ error: "This account is not linked to a group member." }, { status: 403 });
     if (!liveKitConfigured()) {
       return NextResponse.json({ error: "LiveKit is not configured on the server." }, { status: 503 });
     }

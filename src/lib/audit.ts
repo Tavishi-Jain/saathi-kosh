@@ -23,28 +23,48 @@ function hashEvent(event: {
 }
 
 export async function appendAudit(
-  database: Pick<Prisma.TransactionClient, "auditEvent">,
+  database: Pick<Prisma.TransactionClient, "auditEvent" | "groupSettings">,
   event: { actor: string; eventType: string; entityRef: string; payload: unknown },
 ) {
-  const previous = await database.auditEvent.findFirst({ orderBy: { sequence: "desc" } });
+  const head = await database.groupSettings.findUniqueOrThrow({
+    where: { id: "group" },
+    select: { auditSequence: true, auditHash: true },
+  });
   const occurredAt = new Date();
   const data = {
-    sequence: (previous?.sequence ?? 0) + 1,
+    sequence: head.auditSequence + 1,
     occurredAt,
     actor: event.actor,
     eventType: event.eventType,
     entityRef: event.entityRef,
     payload: stableStringify(event.payload),
-    previousHash: previous?.eventHash ?? "GENESIS",
+    previousHash: head.auditHash,
   };
   const eventHash = hashEvent({ ...data, occurredAt: occurredAt.toISOString() });
-  return database.auditEvent.create({ data: { ...data, eventHash } });
+  const created = await database.auditEvent.create({ data: { ...data, eventHash } });
+  await database.groupSettings.update({
+    where: { id: "group" },
+    data: { auditSequence: data.sequence, auditHash: eventHash },
+  });
+  return created;
 }
 
-export async function verifyAuditChain(database: Pick<Prisma.TransactionClient, "auditEvent">) {
-  const events = await database.auditEvent.findMany({ orderBy: { sequence: "asc" } });
+export async function verifyAuditChain(
+  database: Pick<Prisma.TransactionClient, "auditEvent" | "groupSettings">,
+) {
+  const [events, head] = await Promise.all([
+    database.auditEvent.findMany({ orderBy: { sequence: "asc" } }),
+    database.groupSettings.findUniqueOrThrow({
+      where: { id: "group" },
+      select: { auditSequence: true, auditHash: true },
+    }),
+  ]);
   let expectedPrevious = "GENESIS";
+  let expectedSequence = 1;
   for (const event of events) {
+    if (event.sequence !== expectedSequence) {
+      return { valid: false, checked: expectedSequence - 1, firstInvalidSequence: expectedSequence };
+    }
     const computed = hashEvent({
       sequence: event.sequence,
       occurredAt: event.occurredAt.toISOString(),
@@ -58,6 +78,14 @@ export async function verifyAuditChain(database: Pick<Prisma.TransactionClient, 
       return { valid: false, checked: event.sequence - 1, firstInvalidSequence: event.sequence };
     }
     expectedPrevious = event.eventHash;
+    expectedSequence += 1;
+  }
+  const actualSequence = expectedSequence - 1;
+  if (actualSequence !== head.auditSequence || expectedPrevious !== head.auditHash) {
+    const firstInvalidSequence = actualSequence < head.auditSequence
+      ? actualSequence + 1
+      : Math.max(1, head.auditSequence);
+    return { valid: false, checked: events.length, firstInvalidSequence };
   }
   return { valid: true, checked: events.length, firstInvalidSequence: null };
 }

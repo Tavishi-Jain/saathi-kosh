@@ -5,7 +5,7 @@ import {
   BadgeCheck, Bell, Check, CheckCheck, ChevronDown, CircleHelp, ClipboardCheck,
   Clock3, FileAudio2, FileCheck2, FileClock, FileText, HandCoins, History,
   Home, IndianRupee, Landmark, LoaderCircle, LockKeyhole, Mic, Mic2,
-  MoreHorizontal, Pause, PhoneCall, PhoneOff, Play, Plus, RefreshCw, Send, Settings2, ShieldCheck,
+  LogOut, MoreHorizontal, Pause, PhoneCall, PhoneOff, Play, Plus, RefreshCw, Send, Settings2, ShieldCheck,
   Sparkles, Users, Vote, Wallet, X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -53,8 +53,6 @@ const englishCopy: Record<string, string> = {
   "समूह सेटिंग": "Group settings",
   "आपकी बचत, आपकी समझ।": "Your savings, your understanding.",
   "यह एक अभ्यास डेमो है।": "This is a practice demo.",
-  "डेमो भूमिका": "Demo role",
-  "डेमो भूमिका चुनें": "Choose demo role",
   "डेमो में सूचनाएं उपलब्ध नहीं": "Notifications are unavailable in this demo",
   "पटल फिर से लोड करें": "Refresh dashboard",
   "मोबाइल नेविगेशन": "Mobile navigation",
@@ -71,7 +69,7 @@ const englishCopy: Record<string, string> = {
   "Voice API Connected": "Voice API connected",
   "Voice API Error": "Voice API error",
   "आपकी पुष्टि ज़रूरी है": "Your confirmation is required",
-  "आसान और सुरक्षित": "Simple and secure",
+  "साफ़ और जाँच योग्य": "Clear and reviewable",
   "बोलें, जाँचें, फिर सहेजें": "Speak, review, then save",
   "आवाज़ से लेन-देन का मसौदा बनाएं। आपकी स्पष्ट पुष्टि से पहले कुछ भी बही में नहीं जुड़ता।": "Draft transactions by voice. Nothing enters the ledger until you explicitly confirm.",
   "कदम 1": "Step 1",
@@ -268,8 +266,10 @@ const englishCopy: Record<string, string> = {
   "समूह की जानकारी": "Group details",
   "शुरुआती बैंक बैलेंस": "Opening bank balance",
   "गोपनीयता और सुरक्षा": "Privacy and security",
-  "यह डेमो भूमिका पहचान सत्यापन नहीं है। आवाज़ का नमूना यहाँ संग्रहित नहीं होता। API कुंजी सिर्फ सर्वर पर रहती है।": "The demo role is not identity verification. Audio is not stored here; the API key stays on the server.",
-  "डेमो डेटा हटाने के लिए README में SQLite फ़ाइल हटाने के चरण देखें।": "See the README for steps to delete the SQLite demo database.",
+  "इस डेमो में सर्वर-सत्यापित सत्र और भूमिका-आधारित API अनुमतियाँ हैं; यह वास्तविक सदस्य पहचान सत्यापन या वित्तीय सेवा नहीं है।": "This demo uses server-verified sessions and role-based API permissions; it is not real identity verification or a financial service.",
+  "आवाज़ का नमूना यहाँ संग्रहित नहीं होता। API कुंजी सिर्फ सर्वर पर रहती है।": "Recordings are not stored by the app; API keys stay server-side.",
+  "नमूना रिकॉर्ड सुरक्षित रखने के लिए सामान्य seed उन्हें नहीं मिटाता। रीसेट निर्देश README में हैं।": "Normal seeding preserves existing records. See the README for the explicit reset instructions.",
+  "डेमो डेटा हटाने के लिए README में स्पष्ट reset कमांड देखें।": "See the README for the explicit command to reset demo data.",
   "समूह का नाम": "Group name",
   "मुख्य नेविगेशन": "Main navigation",
   "लेन-देन प्रकार": "Transaction type",
@@ -360,7 +360,7 @@ const englishCopy: Record<string, string> = {
   "फोन पर नहीं, यह प्रस्तुति के लिए इन-ऐप क्रमवार कॉल डेमो है।": "This is an in-app sequential-call demo for presentations, not a phone call.",
   "नतीजे की सूचना फिर सुनें": "Replay decision notification",
   "अभी उत्तर दे रहे हैं:": "Responding as:",
-  "डेमो में प्रत्येक सदस्य का चयन आप करते हैं।": "You select each member in this demo.",
+  "हर डेमो खाते से अलग साइन इन करें; वोट वर्तमान खाते के सदस्य के नाम से जुड़ता है।": "Sign in to each demo account separately; votes use the signed-in member.",
   "समूह ने मंज़ूरी दी": "Group approved",
   "समूह ने मंज़ूरी नहीं दी": "Group did not approve",
   "डेमो बंद करें": "Close demo",
@@ -503,13 +503,19 @@ type Transaction = {
   adjustmentDirection?: "IN" | "OUT" | null;
 };
 type Member = { id: string; name: string; role?: string; authorized?: boolean };
+type SessionUser = {
+  id: string;
+  username: string;
+  role: "MEMBER" | "TREASURER" | "CO_SIGNER" | "ADMIN";
+  memberName: string | null;
+};
 type VoteCount = { yes: number; no: number; cast: number; quorum: number; reachedQuorum: boolean; passed: boolean };
 type Loan = {
   id: string;
   memberName: string;
   amountPaise: number;
   purpose: string;
-  status: "PENDING" | "APPROVED" | "REJECTED" | "DISBURSED";
+  status: "PENDING" | "APPROVED" | "REJECTED" | "DISBURSED" | "CLOSED";
   emergency: boolean;
   votes: { memberName?: string; member?: Member; choice: string }[];
   approvals?: { member: Member }[];
@@ -548,6 +554,7 @@ type Dashboard = {
     unmatchedBank: { bank: { id: string; amountPaise: number; description: string; occurredAt: string }; reason: string }[];
     unmatchedLedger: { ledger: { id: string; amountPaise: number; description: string; occurredAt: string }; reason: string }[];
     mismatches: { bank: { id: string }; ledger: { id: string }; reason: string }[];
+    needsReview: { bank: { id: string; amountPaise: number; description: string }; candidates: { ledger: { id: string; amountPaise: number; description: string }; reason: string }[]; reason: string }[];
     potentialDuplicates: { first: { id: string }; duplicate: { id: string }; reason: string }[];
   };
   pendingLoans: Loan[];
@@ -641,7 +648,7 @@ function transactionEffect(entry: Transaction) {
 }
 
 async function api<T>(url: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(url, options);
+  const response = await fetch(url, { ...options, cache: "no-store", credentials: "same-origin" });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || "कुछ गलत हुआ। फिर कोशिश करें।");
   return result as T;
@@ -650,12 +657,16 @@ async function api<T>(url: string, options?: RequestInit): Promise<T> {
 export default function HomePage() {
   const language = useSyncExternalStore(subscribeToLanguage, getLanguageSnapshot, (): Language => "hi");
   const [page, setPage] = useState<PageId>("home");
+  const [user, setUser] = useState<SessionUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [loginUsername, setLoginUsername] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [ledger, setLedger] = useState<Transaction[]>([]);
   const [bankData, setBankData] = useState<Dashboard["reconciliation"] | null>(null);
   const [loans, setLoans] = useState<Loan[]>([]);
   const [audit, setAudit] = useState<{ events: { id: string; sequence: number; occurredAt: string; actor: string; eventType: string; entityRef: string; payload: string; eventHash: string }[]; verification: { valid: boolean; checked: number; firstInvalidSequence: number | null } } | null>(null);
-  const [activeActor, setActiveActor] = useState("Sunita");
+  const activeActor = user?.memberName ?? user?.username ?? "";
   const [callInProgress, setCallInProgress] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -682,7 +693,6 @@ export default function HomePage() {
   const [queryText, setQueryText] = useState("");
   const [queryAnswer, setQueryAnswer] = useState("");
   const [settingsDraft, setSettingsDraft] = useState<Dashboard["settings"] | null>(null);
-  const actorLoaded = useRef(false);
   const mediaRecorder = useRef<MediaRecorder | null>(null);
   const mediaStream = useRef<MediaStream | null>(null);
   const recordInterval = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -690,6 +700,20 @@ export default function HomePage() {
   const liveSpeechRecognizer = useRef<LiveSpeechRecognizer | null>(null);
   const liveSpeechFinalText = useRef("");
 
+  useEffect(() => {
+    let active = true;
+    void api<{ user: SessionUser | null }>("/api/auth/session")
+      .then(({ user: currentUser }) => {
+        if (active) setUser(currentUser);
+      })
+      .catch((cause) => {
+        if (active) setError(cause instanceof Error ? cause.message : "Could not check the sign-in session.");
+      })
+      .finally(() => {
+        if (active) setAuthReady(true);
+      });
+    return () => { active = false; };
+  }, []);
   useEffect(() => {
     document.documentElement.lang = language;
   }, [language]);
@@ -725,18 +749,15 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void refresh();
-      const savedActor = window.localStorage.getItem("saathi-demo-actor");
-      if (savedActor) setActiveActor(savedActor);
-      else window.localStorage.setItem("saathi-demo-actor", "Sunita");
-      actorLoaded.current = true;
-    }, 0);
+    if (!user) return;
+    const timer = window.setTimeout(() => void refresh(), 0);
     return () => window.clearTimeout(timer);
-  }, [refresh]);
+  }, [refresh, user]);
   useEffect(() => {
-    if (actorLoaded.current) window.localStorage.setItem("saathi-demo-actor", activeActor);
-  }, [activeActor]);
+    if (user?.memberName) {
+      setManual((current) => ({ ...current, memberName: user.memberName! }));
+    }
+  }, [user?.id, user?.memberName]);
   useEffect(() => () => {
     if (recordInterval.current) clearInterval(recordInterval.current);
     liveSpeechRecognizer.current?.stop();
@@ -755,6 +776,36 @@ export default function HomePage() {
       setBusy(false);
     }
   };
+
+  async function signIn(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<{ user: SessionUser }>("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: loginUsername, password: loginPassword }),
+      });
+      setUser(result.user);
+      setLoginPassword("");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Sign-in failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function signOut() {
+    await runAction(async () => {
+      await api("/api/auth/logout", { method: "POST" });
+      setUser(null);
+      setDashboard(null);
+      setLedger([]);
+      setLoans([]);
+      setPage("home");
+    });
+  }
 
   async function startRecording() {
     setError("");
@@ -875,7 +926,7 @@ export default function HomePage() {
     await runAction(async () => {
       await api("/api/transactions", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-demo-actor": activeActor },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           requestId: confirmationRequestId.current ?? (confirmationRequestId.current = crypto.randomUUID()),
           entries: proposedEntries,
@@ -915,7 +966,7 @@ export default function HomePage() {
     if (!amountPaise) throw new Error("राशि रुपये में सही भरें।");
     await api("/api/transactions/manual", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-demo-actor": activeActor },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         memberName: manual.memberName,
         type: manual.type,
@@ -938,7 +989,7 @@ export default function HomePage() {
     await runAction(async () => {
       await api(`/api/transactions/${entry.id}/cancel`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-demo-actor": activeActor },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ reason }),
       });
       setMessage(language === "en"
@@ -984,11 +1035,31 @@ export default function HomePage() {
     };
     await api("/api/settings", {
       method: "PUT",
-      headers: { "Content-Type": "application/json", "x-demo-actor": activeActor },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(result),
     });
     setMessage("समूह के नियम सुरक्षित हो गए हैं।");
     await refresh();
+  }
+
+  if (!authReady) {
+    return <main className="auth-shell"><div className="loading-card"><LoaderCircle className="spin" /> Checking sign-in session…</div></main>;
+  }
+  if (!user) {
+    return <main className="auth-shell">
+      <form className="auth-card" onSubmit={(event) => void signIn(event)}>
+        <div className="brand-mark"><HandCoins size={23} /></div>
+        <p className="eyebrow">SIMULATED FICTIONAL DATA</p>
+        <h1>साथी कोष · Saathi Kosh</h1>
+        <p>डेमो खाते से साइन इन करें। केवल काल्पनिक पोर्टफोलियो डेटा इस्तेमाल करें।</p>
+        {error && <div className="alert alert-error" role="alert">{error}</div>}
+        <label>Username<input autoComplete="username" value={loginUsername} onChange={(event) => setLoginUsername(event.target.value)} required /></label>
+        <label>Password<input type="password" autoComplete="current-password" value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} required /></label>
+        <button className="button button-primary button-wide" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
+        <small>Demo credentials are created by the local seed command. See README.</small>
+        <nav><Link href="/privacy">Privacy</Link><Link href="/terms">Terms</Link></nav>
+      </form>
+    </main>;
   }
 
   const selectedPage = navigation.find((item) => item.id === page)!;
@@ -1002,6 +1073,7 @@ export default function HomePage() {
   const unmatchedIds = new Set([
     ...(bankData?.unmatchedLedger ?? []).map((item) => item.ledger.id),
     ...(bankData?.mismatches ?? []).map((item) => item.ledger.id),
+    ...(bankData?.needsReview ?? []).flatMap((item) => item.candidates.map((candidate) => candidate.ledger.id)),
   ]);
   const proposalReadback = proposedEntries.map((entry) =>
     `${entry.memberName} · ${typeLabels[entry.type]} · ${inr(entry.amountPaise)}`,
@@ -1014,6 +1086,10 @@ export default function HomePage() {
     const bankMatches = ledgerBankFilter === "ALL" || (ledgerBankFilter === "UNMATCHED" ? unmatchedIds.has(entry.id) : !unmatchedIds.has(entry.id));
     return typeMatches && memberMatches && dateMatches && bankMatches;
   });
+  const allowedEntryTypes = Object.entries(typeLabels).filter(([type]) =>
+    type !== "LOAN_DISBURSEMENT" &&
+    (user.role !== "MEMBER" || type === "DEPOSIT" || type === "LOAN_REPAYMENT"),
+  );
 
   return (
     <LanguageContext.Provider value={language}>
@@ -1031,7 +1107,7 @@ export default function HomePage() {
         </div>
         <p className="nav-caption">आपका समूह</p>
         <nav className="side-nav" aria-label="मुख्य नेविगेशन">
-          {presentationNavigation.map(({ id, label, icon: Icon, english }) => (
+          {presentationNavigation.filter((item) => item.id !== "settings" || user.role === "ADMIN").map(({ id, label, icon: Icon, english }) => (
             <button key={id} onClick={() => { setPage(id); setError(""); setMessage(""); }} className={`nav-link ${page === id ? "active" : ""}`}>
               <Icon size={18} strokeWidth={1.9} /><span>{label}<small>{english}</small></span>
               {id === "loans" && dashboard?.pendingLoanCount ? <i className="nav-count">{dashboard.pendingLoanCount}</i> : null}
@@ -1040,7 +1116,7 @@ export default function HomePage() {
         </nav>
         <div className="sidebar-bottom">
           <div className="sidebar-note"><ShieldCheck size={17} /><span>आपकी बचत, आपकी समझ।<small>यह एक अभ्यास डेमो है।</small></span></div>
-          <div className="profile-row"><div className="profile-avatar">{activeActor.slice(0, 1)}</div><div><strong>{activeActor}</strong><small>डेमो भूमिका</small></div><select aria-label="डेमो भूमिका चुनें" disabled={callInProgress} value={activeActor} onChange={(event) => setActiveActor(event.target.value)}>{dashboard?.members.map((member) => <option key={member.id} value={member.name}>{member.name}</option>)}</select></div>
+          <div className="profile-row"><div className="profile-avatar">{activeActor.slice(0, 1)}</div><div><strong>{activeActor}</strong><small>{user.role}</small></div></div>
         </div>
       </aside>
 
@@ -1060,6 +1136,7 @@ export default function HomePage() {
             </label>
             <span className={`provider-pill ${voiceStatusLabel === "Voice API Connected" ? "provider-connected" : ""}`}><span className="status-dot" />{voiceStatusLabel}</span>
             <button className="icon-button" aria-label="पटल फिर से लोड करें" onClick={() => void refresh()}><RefreshCw size={17} /></button>
+            <button className="icon-button" aria-label="Sign out" title="Sign out" onClick={() => void signOut()} disabled={callInProgress || busy}><LogOut size={16} /></button>
             <button className="icon-button notification-button" aria-label="डेमो में सूचनाएं उपलब्ध नहीं" title="डेमो में सूचनाएं उपलब्ध नहीं" disabled><Bell size={17} /><i /></button>
             <div className="top-avatar">{activeActor.slice(0, 1)}</div>
           </div>
@@ -1078,7 +1155,7 @@ export default function HomePage() {
             <>
               {page === "home" && <DashboardView data={dashboard} actor={activeActor} onSpeak={() => void speak(weeklySummary)} onNavigate={setPage} onReview={() => setPage("review")} />}
               {page === "voice" && <section className="page-section">
-                <div className="page-heading"><div><p className="eyebrow">आसान और सुरक्षित</p><h1>बोलें, जाँचें, फिर सहेजें</h1><p className="subheading">आवाज़ से लेन-देन का मसौदा बनाएं। आपकी स्पष्ट पुष्टि से पहले कुछ भी बही में नहीं जुड़ता।</p></div><span className="page-icon"><Mic2 size={24} /></span></div>
+                <div className="page-heading"><div><p className="eyebrow">साफ़ और जाँच योग्य</p><h1>बोलें, जाँचें, फिर सहेजें</h1><p className="subheading">आवाज़ से लेन-देन का मसौदा बनाएं। आपकी स्पष्ट पुष्टि से पहले कुछ भी बही में नहीं जुड़ता।</p></div><span className="page-icon"><Mic2 size={24} /></span></div>
                 <div className="voice-layout">
                   <div className="panel voice-panel">
                     <div className="panel-heading"><div><span className="step-chip">कदम 1</span><h2>अपना लेन-देन बताएं</h2><p>हिंदी या Hinglish में बोलें। अधिकतम {dashboard.maxAudioSeconds} सेकंड।</p></div><div className="voice-spark"><Mic size={20} /></div></div>
@@ -1110,8 +1187,8 @@ export default function HomePage() {
                   {clarificationAttempts >= 2 && unresolved.length > 0 && <div className="unresolved-row"><FileText size={16} />दो बार स्पष्ट न होने पर सीधे नीचे वाक्य टाइप करके आगे बढ़ें।</div>}
                   {proposedEntries.map((entry, index) => <div className="entry-editor" key={`${entry.memberName}-${index}`}>
                     <div className="entry-index">{String(index + 1).padStart(2, "0")}</div>
-                    <label><span>सदस्य</span><select value={entry.memberName} onChange={(event) => setProposedEntries((old) => old.map((row, i) => i === index ? { ...row, memberName: event.target.value } : row))}>{dashboard.members.map((member) => <option key={member.id}>{member.name}</option>)}</select></label>
-                    <label><span>प्रकार</span><select value={entry.type} onChange={(event) => setProposedEntries((old) => old.map((row, i) => i === index ? { ...row, type: event.target.value as Transaction["type"] } : row))}>{Object.entries(typeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+                    <label><span>सदस्य</span><select disabled={user.role === "MEMBER"} value={entry.memberName} onChange={(event) => setProposedEntries((old) => old.map((row, i) => i === index ? { ...row, memberName: event.target.value } : row))}>{dashboard.members.map((member) => <option key={member.id}>{member.name}</option>)}</select></label>
+                    <label><span>प्रकार</span><select value={entry.type} onChange={(event) => setProposedEntries((old) => old.map((row, i) => i === index ? { ...row, type: event.target.value as Transaction["type"] } : row))}>{allowedEntryTypes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
                     <label><span>राशि ₹</span><input value={amountField(entry.amountPaise)} inputMode="decimal" onChange={(event) => { const amountPaise = amountFromField(event.target.value); if (amountPaise !== null) setProposedEntries((old) => old.map((row, i) => i === index ? { ...row, amountPaise } : row)); }} /></label>
                     <label><span>तारीख़</span><input type="date" value={(entry.occurredAt ?? new Date().toISOString()).slice(0, 10)} onChange={(event) => setProposedEntries((old) => old.map((row, i) => i === index ? { ...row, occurredAt: new Date(`${event.target.value}T00:00:00`).toISOString() } : row))} /></label>
                     <button className="entry-remove" aria-label="प्रविष्टि हटाएं" onClick={() => setProposedEntries((old) => old.filter((_, i) => i !== index))}><X size={16} /></button>
@@ -1131,30 +1208,30 @@ export default function HomePage() {
                     <label><span>तक</span><input type="date" value={ledgerTo} onChange={(event) => setLedgerTo(event.target.value)} /></label>
                     <label><span>बैंक मिलान</span><select value={ledgerBankFilter} onChange={(event) => setLedgerBankFilter(event.target.value)}><option value="ALL">सभी</option><option value="UNMATCHED">मिलान बाकी</option><option value="MATCHED">मिलान हुआ</option></select></label>
                   </div>
-                  <TransactionTable transactions={filteredLedger} unmatchedIds={unmatchedIds} onCancel={cancelTransaction} />
+                  <TransactionTable transactions={filteredLedger} unmatchedIds={unmatchedIds} onCancel={["TREASURER", "ADMIN"].includes(user.role) ? cancelTransaction : undefined} />
                 </div>
                 <div className="panel manual-panel" id="manual-form"><div className="panel-heading"><div><h2>हाथ से प्रविष्टि जोड़ें</h2><p>सहेजते ही पुष्टि और ऑडिट इतिहास दर्ज होगा।</p></div><span className="manual-icon"><Plus size={18} /></span></div>
                   <div className="manual-grid">
-                    <label>सदस्य<select value={manual.memberName} onChange={(event) => setManual({ ...manual, memberName: event.target.value })}>{dashboard.members.map((member) => <option key={member.id}>{member.name}</option>)}</select></label>
-                    <label>लेन-देन का प्रकार<select value={manual.type} onChange={(event) => setManual({ ...manual, type: event.target.value as Transaction["type"] })}>{Object.entries(typeLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
+                    <label>सदस्य<select disabled={user.role === "MEMBER"} value={manual.memberName} onChange={(event) => setManual({ ...manual, memberName: event.target.value })}>{dashboard.members.map((member) => <option key={member.id}>{member.name}</option>)}</select></label>
+                    <label>लेन-देन का प्रकार<select value={manual.type} onChange={(event) => setManual({ ...manual, type: event.target.value as Transaction["type"] })}>{allowedEntryTypes.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
                     <label>राशि (₹)<input type="number" min="0.01" step="0.01" value={manual.amount} onChange={(event) => setManual({ ...manual, amount: event.target.value })} placeholder="500" /></label>
                     {manual.type === "ADJUSTMENT" && <label>सुधार दिशा<select value={manual.adjustmentDirection} onChange={(event) => setManual({ ...manual, adjustmentDirection: event.target.value as "IN" | "OUT" })}><option value="IN">बैलेंस में जोड़ें</option><option value="OUT">बैलेंस से घटाएं</option></select></label>}
                     <label className="manual-description">विवरण<input value={manual.description} onChange={(event) => setManual({ ...manual, description: event.target.value })} placeholder="इस प्रविष्टि का कारण" /></label>
-                    <label>सुधार किस प्रविष्टि का?<select value={manual.correctionOfId} onChange={(event) => { const original = ledger.find((row) => row.id === event.target.value); setManual({ ...manual, correctionOfId: event.target.value, type: original ? "ADJUSTMENT" : manual.type, memberName: original?.member.name ?? manual.memberName }); }}><option value="">कोई नहीं</option>{ledger.map((entry) => <option key={entry.id} value={entry.id}>{entry.member.name} · {typeLabels[entry.type]} · {inr(entry.amountPaise)}</option>)}</select></label>
+                    {user.role !== "MEMBER" && <label>सुधार किस प्रविष्टि का?<select value={manual.correctionOfId} onChange={(event) => { const original = ledger.find((row) => row.id === event.target.value); setManual({ ...manual, correctionOfId: event.target.value, type: original ? "ADJUSTMENT" : manual.type, memberName: original?.member.name ?? manual.memberName }); }}><option value="">कोई नहीं</option>{ledger.map((entry) => <option key={entry.id} value={entry.id}>{entry.member.name} · {typeLabels[entry.type]} · {inr(entry.amountPaise)}</option>)}</select></label>}
                     <button className="button button-primary" onClick={() => void runAction(saveManual)} disabled={busy}><Plus size={16} />बही में जोड़ें</button>
                   </div>
                 </div>
               </section>}
               {page === "bank" && <section className="page-section">
                 <div className="page-heading"><div><p className="eyebrow">वास्तविक बैंक से नहीं जुड़ा</p><h1>बैंक लेन-देन मिलाएं</h1><p className="subheading">राशि, दिशा, तारीख और संदर्भ से बही की जाँच करें। हर नतीजे का कारण दिखता है।</p></div><span className="page-icon amber-icon"><Landmark size={23} /></span></div>
-                <div className="bank-warning"><Landmark size={18} /><div><strong>SIMULATED BANK DATA · केवल उदाहरण</strong><span>यह काल्पनिक बैंक फ़ीड है। कोई वास्तविक बैंक खाता या स्टेटमेंट नहीं जोड़ा गया।</span></div><button className="button button-dark" disabled={busy} onClick={() => void runAction(async () => { const result = await api<{ imported: number }>("/api/reconciliation/import", { method: "POST" }); setMessage(`${result.imported} नमूना बैंक रिकॉर्ड आयात हुए।`); await refresh(); })}><ArrowDownToLine size={16} />नमूना CSV जोड़ें</button></div>
-                <div className="recon-stats"><StatCard label="मिलान हुए" value={String(bankData?.matches.length ?? 0)} note="संदर्भ सहित" icon={BadgeCheck} tone="green" /><StatCard label="बैंक में अनजान जमा" value={String(bankData?.unmatchedBank.length ?? 0)} note="बही में नहीं मिला" icon={ArrowDownLeft} tone="amber" /><StatCard label="बही में अनमिली" value={String(bankData?.unmatchedLedger.length ?? 0)} note="बैंक प्रमाण बाकी" icon={FileClock} tone="rose" /><StatCard label="राशि अंतर" value={String(bankData?.mismatches.length ?? 0)} note="जाँच की ज़रूरत" icon={ArrowLeftRight} tone="blue" /><StatCard label="संभावित दोहराव" value={String(bankData?.potentialDuplicates.length ?? 0)} note="समीक्षा की ज़रूरत" icon={Activity} tone="violet" /></div>
+                <div className="bank-warning"><Landmark size={18} /><div><strong>SIMULATED BANK DATA · केवल उदाहरण</strong><span>यह काल्पनिक बैंक फ़ीड है। कोई वास्तविक बैंक खाता या स्टेटमेंट नहीं जोड़ा गया।</span></div>{["TREASURER", "ADMIN"].includes(user.role) && <button className="button button-dark" disabled={busy} onClick={() => void runAction(async () => { const result = await api<{ imported: number }>("/api/reconciliation/import", { method: "POST" }); setMessage(`${result.imported} नमूना बैंक रिकॉर्ड आयात हुए।`); await refresh(); })}><ArrowDownToLine size={16} />नमूना CSV जोड़ें</button>}</div>
+                <div className="recon-stats"><StatCard label="मिलान हुए" value={String(bankData?.matches.length ?? 0)} note="अद्वितीय सटीक मिलान" icon={BadgeCheck} tone="green" /><StatCard label="बैंक में अनजान जमा" value={String(bankData?.unmatchedBank.length ?? 0)} note="बही में नहीं मिला" icon={ArrowDownLeft} tone="amber" /><StatCard label="बही में अनमिली" value={String(bankData?.unmatchedLedger.length ?? 0)} note="बैंक प्रमाण बाकी" icon={FileClock} tone="rose" /><StatCard label="राशि अंतर" value={String(bankData?.mismatches.length ?? 0)} note="जाँच की ज़रूरत" icon={ArrowLeftRight} tone="blue" /><StatCard label="कई संभावित मिलान" value={String(bankData?.needsReview.length ?? 0)} note="मानवीय समीक्षा" icon={CircleHelp} tone="violet" /><StatCard label="संभावित दोहराव" value={String(bankData?.potentialDuplicates.length ?? 0)} note="समीक्षा की ज़रूरत" icon={Activity} tone="violet" /></div>
                 <div className="recon-grid">
                   <div className="panel"><div className="table-toolbar"><div><h2><CheckCheck size={17} />मिले हुए लेन-देन</h2><p>सिर्फ बराबर राशि नहीं, संदर्भ और तारीख भी।</p></div><span className="status-badge status-match">मिलान हुआ</span></div><div className="match-list">{bankData?.matches.map((item) => { const entry = ledger.find((row) => row.id === item.ledger.id); return <div key={item.bank.id} className="recon-item"><div className="recon-check"><Check size={15} /></div><div><strong>{entry?.member.name ?? "समूह"} · {inr(entry?.amountPaise ?? 0)}</strong><p>{entry?.description}</p><small>{item.reason}</small></div><span className="status-badge status-match">ठीक</span></div>; })}{!bankData?.matches.length && <EmptyState text="अभी कोई मिलान नहीं मिला।" />}</div></div>
-                  <div className="panel"><div className="table-toolbar"><div><h2><CircleHelp size={17} />जाँच की ज़रूरत</h2><p>यहाँ दिखी विसंगतियों को हाथ से जाँचें।</p></div><span className="status-badge status-review">ध्यान दें</span></div><div className="match-list">{bankData?.unmatchedBank.map((item) => <div key={item.bank.id} className="recon-item"><div className="recon-alert"><ArrowDownLeft size={15} /></div><div><strong>बैंक में जमा · {inr(item.bank.amountPaise)}</strong><p>{item.bank.description}</p><small>{item.reason}</small></div><span className="status-badge status-review">{item.reason.startsWith("Potential duplicate") ? "संभावित डुप्लिकेट" : "नहीं मिला"}</span></div>)}{bankData?.unmatchedLedger.map((item) => <div key={item.ledger.id} className="recon-item"><div className="recon-alert"><FileText size={15} /></div><div><strong>बही में · {inr(item.ledger.amountPaise)}</strong><p>{item.ledger.description}</p><small>{item.reason}</small></div><span className="status-badge status-review">बैंक बाकी</span></div>)}{bankData?.mismatches.map((item) => <div key={item.bank.id} className="recon-item"><div className="recon-alert"><ArrowLeftRight size={15} /></div><div><strong>राशि अलग</strong><p>{item.reason}</p></div><span className="status-badge status-review">जाँचें</span></div>)}{!bankData?.unmatchedBank.length && !bankData?.unmatchedLedger.length && !bankData?.mismatches.length && <EmptyState text="सभी प्रविष्टियाँ मिल गईं।" />}</div></div>
+                  <div className="panel"><div className="table-toolbar"><div><h2><CircleHelp size={17} />जाँच की ज़रूरत</h2><p>सटीक/अद्वितीय न होने वाले नतीजे हाथ से जाँचें।</p></div><span className="status-badge status-review">ध्यान दें</span></div><div className="match-list">{bankData?.unmatchedBank.map((item) => <div key={item.bank.id} className="recon-item"><div className="recon-alert"><ArrowDownLeft size={15} /></div><div><strong>बैंक में जमा · {inr(item.bank.amountPaise)}</strong><p>{item.bank.description}</p><small>{item.reason}</small></div><span className="status-badge status-review">{item.reason.startsWith("Potential duplicate") ? "संभावित डुप्लिकेट" : "नहीं मिला"}</span></div>)}{bankData?.unmatchedLedger.map((item) => <div key={item.ledger.id} className="recon-item"><div className="recon-alert"><FileText size={15} /></div><div><strong>बही में · {inr(item.ledger.amountPaise)}</strong><p>{item.ledger.description}</p><small>{item.reason}</small></div><span className="status-badge status-review">बैंक बाकी</span></div>)}{bankData?.mismatches.map((item) => <div key={item.bank.id} className="recon-item"><div className="recon-alert"><ArrowLeftRight size={15} /></div><div><strong>राशि अलग</strong><p>{item.reason}</p></div><span className="status-badge status-review">जाँचें</span></div>)}{bankData?.needsReview.map((item) => <div key={item.bank.id} className="recon-item"><div className="recon-alert"><CircleHelp size={15} /></div><div><strong>कई संभावित बही प्रविष्टियाँ · {inr(item.bank.amountPaise)}</strong><p>{item.bank.description}</p><small>{item.reason} संभावित प्रविष्टियाँ: {item.candidates.map((candidate) => candidate.ledger.description).join(" · ")}</small></div><span className="status-badge status-review">मानवीय समीक्षा</span></div>)}{!bankData?.unmatchedBank.length && !bankData?.unmatchedLedger.length && !bankData?.mismatches.length && !bankData?.needsReview.length && <EmptyState text="सभी प्रविष्टियाँ मिल गईं।" />}</div></div>
                 </div>
               </section>}
-              {page === "loans" && <LoanView key={activeActor} loans={loans} members={dashboard.members} actor={activeActor} settings={dashboard.settings} busy={busy} onAction={runAction} onRefresh={refresh} onMessage={setMessage} onSettings={() => setPage("settings")} />}
+              {page === "loans" && <LoanView key={activeActor} loans={loans} members={dashboard.members} actor={activeActor} role={user.role} settings={dashboard.settings} busy={busy} onAction={runAction} onRefresh={refresh} onMessage={setMessage} onSettings={() => setPage("settings")} />}
               {page === "review" && <section className="page-section">
                 <div className="page-heading"><div><p className="eyebrow">हर रविवार, साथ बैठकर</p><h1>इस हफ़्ते का समूह हिसाब</h1><p className="subheading">सभी रकम बही से अपने-आप जुड़ी हैं। समूह में साथ मिलकर समीक्षा करें।</p></div><span className="page-icon"><ClipboardCheck size={23} /></span></div>
                 <div className="summary-banner"><div className="summary-emblem"><Sparkles size={21} /></div><div><span>सखी स्वयं सहायता समूह · साप्ताहिक समीक्षा</span><strong>इस सप्ताह {inr(dashboard.weekly.depositsPaise + dashboard.weekly.repaymentsPaise)} की कुल आवक</strong><p>शुरुआती बैलेंस {inr(dashboard.weekly.openingPaise)} → वर्तमान गणना {inr(dashboard.weekly.closingPaise)}</p></div><button className="button button-light" onClick={() => void speak(weeklySummary)}><Play size={15} fill="currentColor" />सुनें</button></div>
@@ -1170,11 +1247,11 @@ export default function HomePage() {
               {page === "settings" && settingsDraft && <section className="page-section">
                 <div className="page-heading"><div><p className="eyebrow">आपके समूह के नियम</p><h1>सखी समूह सेटिंग</h1><p className="subheading">नीचे के नियम डेमो के लिए हैं, हर समूह इन्हें अपने अनुसार बदले।</p></div><span className="page-icon"><Settings2 size={23} /></span></div>
                 <div className="settings-layout"><div className="panel settings-panel"><div className="panel-heading"><div><h2>ऋण स्वीकृति नियम</h2><p>नियम बदलने पर तारीख़ सहित ऑडिट इतिहास बनेगा।</p></div><ShieldCheck size={20} /></div><div className="settings-grid"><label>बिना समूह मतदान की अधिकतम राशि (₹)<input type="number" min="0" value={settingsDraft.approvalLimitPaise / 100} onChange={(event) => setSettingsDraft({ ...settingsDraft, approvalLimitPaise: (amountFromField(event.target.value) ?? 0) })} /></label><label>सामान्य मतदान का कोरम (सदस्य)<input type="number" min="1" max="12" value={settingsDraft.quorumCount} onChange={(event) => setSettingsDraft({ ...settingsDraft, quorumCount: Number(event.target.value) })} /></label><label>मंज़ूरी के लिए हाँ (%)<input type="number" min="1" max="100" value={settingsDraft.approvalPercent} onChange={(event) => setSettingsDraft({ ...settingsDraft, approvalPercent: Number(event.target.value) })} /></label><label>आपात मतदान का कम कोरम<input type="number" min="1" max="12" value={settingsDraft.emergencyQuorumCount} onChange={(event) => setSettingsDraft({ ...settingsDraft, emergencyQuorumCount: Number(event.target.value) })} /></label><label>साप्ताहिक तय बचत (₹)<input type="number" min="0" step="0.01" value={settingsDraft.expectedContributionPaise / 100} onChange={(event) => setSettingsDraft({ ...settingsDraft, expectedContributionPaise: amountFromField(event.target.value) ?? 0 })} /></label></div><label className="toggle-row"><span><strong>आपात मतदान की अनुमति</strong><small>आपात प्रस्ताव के लिए तभी कम कोरम लगेगा।</small></span><input type="checkbox" checked={settingsDraft.emergencyVoting} onChange={(event) => setSettingsDraft({ ...settingsDraft, emergencyVoting: event.target.checked })} /></label><button className="button button-primary" onClick={() => void runAction(saveSettings)} disabled={busy}><Check size={16} />नियम सहेजें</button></div>
-                  <div className="settings-side"><div className="panel"><div className="help-heading"><Users size={18} /><strong>समूह की जानकारी</strong></div><div className="setting-info"><span>समूह का नाम</span><strong>सखी स्वयं सहायता समूह</strong></div><div className="setting-info"><span>सदस्य</span><strong>12 सदस्य</strong></div><div className="setting-info"><span>शुरुआती बैंक बैलेंस</span><strong>{inr(dashboard.settings.openingBalancePaise)}</strong></div><div className="setting-info"><span>डेमो की भूमिका</span><strong>{activeActor}</strong></div></div><div className="panel privacy-panel"><div className="help-heading"><LockKeyhole size={18} /><strong>गोपनीयता और सुरक्षा</strong></div><p>यह डेमो भूमिका पहचान सत्यापन नहीं है। आवाज़ का नमूना यहाँ संग्रहित नहीं होता। API कुंजी सिर्फ सर्वर पर रहती है।</p><p>डेमो डेटा हटाने के लिए README में SQLite फ़ाइल हटाने के चरण देखें।</p></div></div></div>
+                  <div className="settings-side"><div className="panel"><div className="help-heading"><Users size={18} /><strong>समूह की जानकारी</strong></div><div className="setting-info"><span>समूह का नाम</span><strong>सखी स्वयं सहायता समूह</strong></div><div className="setting-info"><span>सदस्य</span><strong>12 सदस्य</strong></div><div className="setting-info"><span>शुरुआती बैंक बैलेंस</span><strong>{inr(dashboard.settings.openingBalancePaise)}</strong></div><div className="setting-info"><span>साइन-इन भूमिका</span><strong>{user.role}</strong></div></div><div className="panel privacy-panel"><div className="help-heading"><LockKeyhole size={18} /><strong>गोपनीयता और सुरक्षा</strong></div><p>इस डेमो में सर्वर-सत्यापित सत्र और भूमिका-आधारित API अनुमतियाँ हैं; यह वास्तविक सदस्य पहचान सत्यापन या वित्तीय सेवा नहीं है। आवाज़ का नमूना यहाँ संग्रहित नहीं होता। API कुंजी सिर्फ सर्वर पर रहती है।</p><p>डेमो डेटा हटाने के लिए README में स्पष्ट reset कमांड देखें।</p></div></div></div>
               </section>}
             </>
           )}
-          <CallCenter members={dashboard?.members ?? []} actor={activeActor} language={language} showDirectory={page === "home" && Boolean(dashboard)} onActorChange={setActiveActor} onCallActivityChange={setCallInProgress} />
+          <CallCenter members={dashboard?.members ?? []} actor={user.memberName ?? ""} language={language} showDirectory={page === "home" && Boolean(dashboard) && Boolean(user.memberName)} onCallActivityChange={setCallInProgress} />
           <footer className="page-footer"><span>साथी कोष <b>·</b> समूह की बचत, सबकी समझ</span><span>डेमो, आधिकारिक बैंक रिकॉर्ड नहीं</span><nav aria-label="कानूनी जानकारी"><Link href="/privacy">{language === "en" ? "Privacy notice" : "गोपनीयता सूचना"}</Link><Link href="/terms">{language === "en" ? "Terms of use" : "उपयोग की शर्तें"}</Link></nav></footer>
         </div>
       </section>
@@ -1222,15 +1299,14 @@ function TransactionTable({ transactions, unmatchedIds, onCancel }: {
   })}</tbody></table></div></Localized>;
 }
 
-function LoanView({ loans, members, actor, settings, busy, onAction, onRefresh, onMessage, onSettings }: {
-  loans: Loan[]; members: Member[]; actor: string; settings: Dashboard["settings"]; busy: boolean;
+function LoanView({ loans, members, actor, role, settings, busy, onAction, onRefresh, onMessage, onSettings }: {
+  loans: Loan[]; members: Member[]; actor: string; role: SessionUser["role"]; settings: Dashboard["settings"]; busy: boolean;
   onAction: (action: () => Promise<void>) => Promise<void>; onRefresh: () => Promise<void>; onMessage: (message: string) => void; onSettings: () => void;
 }) {
   const language = useContext(LanguageContext);
-  const [memberName, setMemberName] = useState(actor);
+  const [memberName, setMemberName] = useState(members.find((member) => member.name === actor)?.name ?? members[0]?.name ?? "");
   const [amount, setAmount] = useState("");
   const [purpose, setPurpose] = useState("");
-  const [selectedVoter, setSelectedVoter] = useState(members.find((member) => member.name !== actor)?.name ?? "");
   const [emergency, setEmergency] = useState(false);
   const [loanVoiceText, setLoanVoiceText] = useState("");
   const [loanAudio, setLoanAudio] = useState<File | null>(null);
@@ -1346,9 +1422,7 @@ function LoanView({ loans, members, actor, settings, busy, onAction, onRefresh, 
   };
   const startCallSequence = (loan: Loan) => {
     const alreadyVoted = new Set(loan.votes.map((vote) => vote.memberName ?? vote.member?.name));
-    const recipients = members
-      .map((member) => member.name)
-      .filter((name) => name !== loan.memberName && !alreadyVoted.has(name));
+    const recipients = actor !== loan.memberName && !alreadyVoted.has(actor) ? [actor] : [];
     if (!recipients.length) {
       onMessage("सभी उपलब्ध सदस्य अपनी राय दे चुके हैं।");
       return;
@@ -1377,7 +1451,7 @@ function LoanView({ loans, members, actor, settings, busy, onAction, onRefresh, 
       const result = await api<{ status: Loan["status"]; duplicate: boolean }>(`/api/loans/${loan.id}/vote`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ memberName: voterName, choice }),
+        body: JSON.stringify({ choice }),
       });
       await onRefresh();
       const currentSequence = callSequenceRef.current;
@@ -1516,7 +1590,7 @@ function LoanView({ loans, members, actor, settings, busy, onAction, onRefresh, 
     if (!amountPaise) throw new Error("ऋण राशि सही भरें।");
     const result = await api<{ proposal: { id: string; rules: string } }>("/api/loans", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-demo-actor": actor },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         requestId: proposalRequestId.current ?? (proposalRequestId.current = crypto.randomUUID()),
         memberName,
@@ -1540,17 +1614,25 @@ function LoanView({ loans, members, actor, settings, busy, onAction, onRefresh, 
     await api(`/api/loans/${loan.id}/vote`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ memberName: selectedVoter, choice }),
+      body: JSON.stringify({ choice }),
     });
-    onMessage(`${selectedVoter} का ${choice === "YES" ? "हाँ" : "ना"} वोट दर्ज हुआ।`);
+    onMessage(`${actor} का ${choice === "YES" ? "हाँ" : "ना"} वोट दर्ज हुआ।`);
     await onRefresh();
   };
   const approve = async (loan: Loan) => {
     const result = await api<{ approvals: { member: Member }[]; status: string }>(`/api/loans/${loan.id}/approve`, {
       method: "POST",
-      headers: { "x-demo-actor": actor },
     });
     onMessage(result.status === "APPROVED" ? "कोषाध्यक्ष और सह-हस्ताक्षरकर्ता की मंज़ूरी पूरी हुई। पैसा अपने-आप ट्रांसफ़र नहीं हुआ।" : "पहली अधिकृत मंज़ूरी दर्ज हुई। दूसरे हस्ताक्षरकर्ता की पुष्टि बाकी है।");
+    await onRefresh();
+  };
+  const disburse = async (loan: Loan) => {
+    await api(`/api/loans/${loan.id}/disburse`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ amountPaise: loan.amountPaise }),
+    });
+    onMessage("स्वीकृत ऋण की राशि बही में दर्ज हुई।");
     await onRefresh();
   };
   const parseLoanVoice = async () => {
@@ -1580,7 +1662,7 @@ function LoanView({ loans, members, actor, settings, busy, onAction, onRefresh, 
   };
   return <Localized><section className="page-section">
     <div className="page-heading"><div><p className="eyebrow">समूह का फैसला, सबकी आवाज़</p><h1>ऋण अनुरोध और मतदान</h1><p className="subheading">नियम सर्वर पर जाँचे जाते हैं। वोटिंग का नतीजा आने पर भी असली पैसा ट्रांसफ़र नहीं होता।</p></div><span className="page-icon amber-icon"><Vote size={23} /></span></div>
-    <div className="rule-strip"><ShieldCheck size={18} /><span><strong>{inr(settings.approvalLimitPaise)} तक:</strong> कोषाध्यक्ष + अधिकृत सह-हस्ताक्षरकर्ता। <strong>इससे ऊपर:</strong> {settings.quorumCount} सदस्यों का कोरम और {settings.approvalPercent}% हाँ।</span><button onClick={onSettings}>नियम बदलें <ArrowUpRight size={13} /></button></div>
+    <div className="rule-strip"><ShieldCheck size={18} /><span><strong>{inr(settings.approvalLimitPaise)} तक:</strong> कोषाध्यक्ष + अधिकृत सह-हस्ताक्षरकर्ता। <strong>इससे ऊपर:</strong> {settings.quorumCount} सदस्यों का कोरम और {settings.approvalPercent}% हाँ।</span>{role === "ADMIN" && <button onClick={onSettings}>नियम बदलें <ArrowUpRight size={13} /></button>}</div>
     <div className="loan-workspace"><div className="panel proposal-form"><div className="panel-heading"><div><h2><Plus size={17} />नया ऋण प्रस्ताव</h2><p>सदस्य और समूह के लिए प्रस्ताव दर्ज करें।</p></div></div>
       <div className="loan-voice-box">
         <label>आवाज़ का वाक्य या उसका पाठ<textarea value={loanVoiceText} onChange={(event) => { setLoanVoiceText(event.target.value); setLoanAudio(null); setLoanParseMessage(""); }} placeholder="उदाहरण: Sunita ko emergency mein bees hazaar rupaye ka loan chahiye, ilaaj ke liye." rows={3} /></label>
@@ -1590,20 +1672,21 @@ function LoanView({ loans, members, actor, settings, busy, onAction, onRefresh, 
         {loanParseMessage && <p className="loan-parse-message" role="status">{loanParseMessage}</p>}
         <p className="query-privacy">बोलकर या लिखकर अनुरोध दें। पहले नाम, राशि और उद्देश्य जाँचें; प्रस्ताव जोड़ने पर आपातकालीन समूह मतदान शुरू होगा। लाइव पहचान ब्राउज़र पर निर्भर है।</p>
       </div>
-      <form onSubmit={(event) => void onAction(() => createLoan(event))}><label>किस सदस्य के लिए?<select value={memberName} onChange={(event) => setMemberName(event.target.value)}>{members.map((member) => <option key={member.id}>{member.name}</option>)}</select></label><label>राशि (₹)<input type="number" min="1" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="15,000" required /></label><label>ऋण का उद्देश्य<input value={purpose} onChange={(event) => setPurpose(event.target.value)} placeholder="जैसे: दुकान के लिए सामान" minLength={2} required /></label><label className="toggle-row emergency-toggle"><span><strong>आपातकालीन प्रस्ताव</strong><small>केवल समूह सेटिंग चालू होने पर कम कोरम लगेगा।</small></span><input type="checkbox" checked={emergency} onChange={(event) => setEmergency(event.target.checked)} /></label><button className="button button-primary button-wide" disabled={busy}><Plus size={16} />पुष्टि करें और प्रस्ताव जोड़ें</button></form>
+      <form onSubmit={(event) => void onAction(() => createLoan(event))}><label>किस सदस्य के लिए?<select value={memberName} disabled={role === "MEMBER"} onChange={(event) => setMemberName(event.target.value)}>{members.map((member) => <option key={member.id}>{member.name}</option>)}</select></label><label>राशि (₹)<input type="number" min="1" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="15,000" required /></label><label>ऋण का उद्देश्य<input value={purpose} onChange={(event) => setPurpose(event.target.value)} placeholder="जैसे: दुकान के लिए सामान" minLength={2} required /></label><label className="toggle-row emergency-toggle"><span><strong>आपातकालीन प्रस्ताव</strong><small>केवल समूह सेटिंग चालू होने पर कम कोरम लगेगा।</small></span><input type="checkbox" checked={emergency} onChange={(event) => setEmergency(event.target.checked)} /></label><button className="button button-primary button-wide" disabled={busy}><Plus size={16} />पुष्टि करें और प्रस्ताव जोड़ें</button></form>
       <div className="mock-wallet"><Wallet size={16} /><span>डेमो मोड: स्वीकृति का अर्थ असली भुगतान नहीं है। Mock wallet transfer अभी सक्षम नहीं।</span></div></div>
       <div className="loan-list">{loans.map((loan) => {
         const activeSequence = callSequence?.loanId === loan.id ? callSequence : null;
         const activeRecipient = activeSequence?.phase === "member" ? activeSequence.recipients[activeSequence.index] : undefined;
         const resultStatus = activeSequence?.resultStatus ?? loan.status;
         return <div className="panel loan-card" key={loan.id}>
-          <div className="loan-card-top"><div className="loan-avatar large">{loan.memberName.slice(0, 1)}</div><div className="loan-title"><strong>{loan.memberName} का ऋण अनुरोध</strong><span>{loan.purpose}</span></div><span className={`status-badge ${loan.status === "PENDING" ? "status-review" : loan.status === "APPROVED" ? "status-match" : "status-neutral"}`}>{loan.status === "PENDING" ? "लंबित" : loan.status === "APPROVED" ? "स्वीकृत" : loan.status === "REJECTED" ? "अस्वीकृत" : "दिया गया"}</span></div>
+          <div className="loan-card-top"><div className="loan-avatar large">{loan.memberName.slice(0, 1)}</div><div className="loan-title"><strong>{loan.memberName} का ऋण अनुरोध</strong><span>{loan.purpose}</span></div><span className={`status-badge ${loan.status === "PENDING" ? "status-review" : loan.status === "APPROVED" ? "status-match" : "status-neutral"}`}>{loan.status === "PENDING" ? "लंबित" : loan.status === "APPROVED" ? "स्वीकृत" : loan.status === "REJECTED" ? "अस्वीकृत" : loan.status === "CLOSED" ? "चुकाया गया" : "दिया गया"}</span></div>
           <div className="loan-amount-row"><strong>{inr(loan.amountPaise)}</strong><span>प्रस्ताव राशि</span><span className={`rule-type ${loan.amountPaise > settings.approvalLimitPaise ? "needs-vote" : ""}`}>{loan.amountPaise > settings.approvalLimitPaise ? "समूह मतदान" : "2 हस्ताक्षर"}</span></div>
           {loan.amountPaise > settings.approvalLimitPaise ? <>
             <div className="vote-progress"><div><span>{loan.decision.cast} वोट पड़े</span><strong>{loan.decision.cast}/{loan.decision.quorum} कोरम</strong></div><div className="progress-track"><span style={{ width: `${Math.min(100, loan.decision.cast / loan.decision.quorum * 100)}%` }} /></div><div className="vote-counts"><span>हाँ <strong>{loan.decision.yes}</strong></span><span>ना <strong>{loan.decision.no}</strong></span><span>{settings.approvalPercent}% मंज़ूरी ज़रूरी</span></div></div>
-            {loan.status === "PENDING" && <div className="vote-actions"><label>वोट देने वाला<select value={selectedVoter} onChange={(event) => setSelectedVoter(event.target.value)}>{members.filter((member) => member.name !== loan.memberName && !loan.votes.some((vote) => (vote.memberName ?? vote.member?.name) === member.name)).map((member) => <option key={member.id}>{member.name}</option>)}</select></label><button className="button button-yes" disabled={busy || !selectedVoter || selectedVoter === loan.memberName} onClick={() => void onAction(() => cast(loan, "YES"))}><Check size={15} />हाँ</button><button className="button button-no" disabled={busy || !selectedVoter || selectedVoter === loan.memberName} onClick={() => void onAction(() => cast(loan, "NO"))}><X size={15} />ना</button></div>}
+            {loan.status === "PENDING" && role !== "ADMIN" && actor !== loan.memberName && <div className="vote-actions"><span>{actor} · आपका वोट</span><button className="button button-yes" disabled={busy || loan.votes.some((vote) => (vote.memberName ?? vote.member?.name) === actor)} onClick={() => void onAction(() => cast(loan, "YES"))}><Check size={15} />हाँ</button><button className="button button-no" disabled={busy || loan.votes.some((vote) => (vote.memberName ?? vote.member?.name) === actor)} onClick={() => void onAction(() => cast(loan, "NO"))}><X size={15} />ना</button></div>}
             {loan.status === "PENDING" && loan.emergency && <div className="sim-call-launch"><div><strong><PhoneCall size={15} />आपातकालीन मंज़ूरी कॉल</strong><span>फोन पर नहीं, यह प्रस्तुति के लिए इन-ऐप क्रमवार कॉल डेमो है।</span></div><button className="button button-outline" disabled={busy || !!callSequence} onClick={() => startCallSequence(loan)}><PhoneCall size={15} />कॉल डेमो शुरू करें</button></div>}
-          </> : <><div className="approval-list">{loan.approvals?.map((approval) => <span key={approval.member.id}><Check size={13} />{approval.member.name}</span>)}<span className="approval-wait">{loan.approvals?.length ? "दूसरा हस्ताक्षर बाकी" : "कोषाध्यक्ष और सह-हस्ताक्षरकर्ता ज़रूरी"}</span></div>{loan.status === "PENDING" && <button className="button button-outline button-wide" disabled={busy} onClick={() => void onAction(() => approve(loan))}><BadgeCheck size={16} />{actor} से अधिकृत मंज़ूरी</button>}</>}
+          </> : <><div className="approval-list">{loan.approvals?.map((approval) => <span key={approval.member.id}><Check size={13} />{approval.member.name}</span>)}<span className="approval-wait">{loan.approvals?.length ? "दूसरा हस्ताक्षर बाकी" : "कोषाध्यक्ष और सह-हस्ताक्षरकर्ता ज़रूरी"}</span></div>{loan.status === "PENDING" && ["TREASURER", "CO_SIGNER"].includes(role) && <button className="button button-outline button-wide" disabled={busy} onClick={() => void onAction(() => approve(loan))}><BadgeCheck size={16} />{actor} से अधिकृत मंज़ूरी</button>}</>}
+          {loan.status === "APPROVED" && ["TREASURER", "ADMIN"].includes(role) && <button className="button button-primary button-wide" disabled={busy} onClick={() => void onAction(() => disburse(loan))}><HandCoins size={16} />स्वीकृत राशि बही में दर्ज करें</button>}
           {activeSequence && <div className="sim-call-overlay" role="dialog" aria-modal="true" aria-labelledby="sim-call-title">
             <div className="sim-call-card">
               <div className="sim-call-icon"><PhoneCall size={23} /></div>
@@ -1625,7 +1708,7 @@ function LoanView({ loans, members, actor, settings, busy, onAction, onRefresh, 
                   {voteSpeechMessage && <p role="status">{voteSpeechMessage}</p>}
                   <div className="sim-call-manual-votes"><span>ज़रूरत पड़ने पर टैप करके वोट दें</span><button className="button button-yes" disabled={busy} onClick={() => { stopVoteSpeech(); void respondToSimulatedCall(loan, "YES"); }}><Check size={14} />हाँ</button><button className="button button-no" disabled={busy} onClick={() => { stopVoteSpeech(); void respondToSimulatedCall(loan, "NO"); }}><X size={14} />नहीं</button></div>
                 </div>
-                <small>अभी उत्तर दे रहे हैं: {activeRecipient} · डेमो में आप हर सदस्य की आवाज़ की भूमिका निभाते हैं।</small>
+                <small>अभी उत्तर दे रहे हैं: {activeRecipient} · वोट इस खाते के प्रमाणित सदस्य नाम से दर्ज होगा।</small>
               </>}
               {activeSequence.phase === "result" && <><p>{loan.memberName}, आपका {inr(loan.amountPaise)} का आपातकालीन ऋण अनुरोध समूह ने {resultStatus === "APPROVED" ? "स्वीकृत" : "अस्वीकृत"} किया है।</p><button className="text-button sim-call-replay" onClick={() => speakCallPrompt({ ...loan, status: resultStatus }, loan.memberName, true)}><Play size={14} />नतीजे की सूचना फिर सुनें</button><span className={`status-badge ${resultStatus === "APPROVED" ? "status-match" : "status-neutral"}`}>{resultStatus === "APPROVED" ? "समूह ने मंज़ूरी दी" : "समूह ने मंज़ूरी नहीं दी"}</span></>}
               {activeSequence.phase === "pending" && <><p>सभी उपलब्ध सदस्यों ने जवाब दिया, लेकिन तय कोरम पूरा नहीं हुआ। अनुरोध लंबित है; इसे मंज़ूर या अस्वीकृत नहीं माना गया।</p><span className="status-badge status-review">अभी निर्णय नहीं हुआ</span></>}

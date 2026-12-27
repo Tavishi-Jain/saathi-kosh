@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/db";
+import { getAuthenticatedUser } from "@/lib/auth";
 
 export const DEMO_GROUP_KEY = "sakhi-demo-group";
 export const ACTIVE_CALL_STATUSES = ["RINGING", "ACCEPTED", "CONNECTED"] as const;
@@ -17,7 +18,7 @@ export function liveKitConfigured() {
 }
 
 export async function callMemberFromRequest(request: Request) {
-  const name = request.headers.get("x-demo-actor")?.trim();
-  if (!name || name.length > 80) return null;
-  return prisma.member.findUnique({ where: { name }, select: { id: true, name: true } });
+  const user = await getAuthenticatedUser(request);
+  if (!user?.memberId) return null;
+  return prisma.member.findUnique({ where: { id: user.memberId }, select: { id: true, name: true } });
 }

@@ -1,12 +1,16 @@
 import { NextResponse } from "next/server";
 import { callMemberFromRequest, DEMO_GROUP_KEY } from "@/lib/calls";
 import { prisma } from "@/lib/db";
+import { requireUser } from "@/lib/auth";
+import { errorResponse } from "@/lib/http";
 
 export const runtime = "nodejs";
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  try {
+  await requireUser(request);
   const member = await callMemberFromRequest(request);
-  if (!member) return NextResponse.json({ error: "Select a valid demo group member first." }, { status: 401 });
+  if (!member) return NextResponse.json({ error: "This account is not linked to a group member." }, { status: 403 });
   const { id } = await params;
   const call = await prisma.callInvitation.findFirst({
     where: {
@@ -33,4 +37,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   }
   console.info("[calls] remote audio playback ready", { callId: id, memberId: member.id });
   return NextResponse.json({ status: audioReady ? "CONNECTED" : updated.status });
+  } catch (error) {
+    return errorResponse(error);
+  }
 }

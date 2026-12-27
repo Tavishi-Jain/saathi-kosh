@@ -3,12 +3,14 @@ import path from "node:path";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { appendAudit } from "@/lib/audit";
-import { actorFrom, errorResponse } from "@/lib/http";
+import { errorResponse } from "@/lib/http";
+import { requireUser } from "@/lib/auth";
 
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
   try {
+    const user = await requireUser(request, ["TREASURER", "ADMIN"]);
     const csv = await readFile(path.join(process.cwd(), "data", "sample-bank.csv"), "utf8");
     const lines = csv.trim().split(/\r?\n/).slice(1);
     const now = new Date();
@@ -35,14 +37,14 @@ export async function POST(request: Request) {
         });
         count += 1;
       }
+      await appendAudit(tx, {
+        actor: user.memberName ?? user.username,
+        eventType: "SIMULATED_BANK_DATA_IMPORTED",
+        entityRef: "sakhi-demo-bank-feed",
+        payload: { source: "bundled sample-bank.csv", addedRecords: count },
+      });
       return count;
     });
-    await prisma.$transaction((tx) => appendAudit(tx, {
-      actor: actorFrom(request),
-      eventType: "SIMULATED_BANK_DATA_IMPORTED",
-      entityRef: "sakhi-demo-bank-feed",
-      payload: { source: "bundled sample-bank.csv", addedRecords: added },
-    }));
     return NextResponse.json({ imported: added });
   } catch (error) {
     return errorResponse(error);

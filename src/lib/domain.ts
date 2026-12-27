@@ -16,6 +16,7 @@ export const transactionSchema = z.object({
   description: z.string().trim().min(1).max(240),
   adjustmentDirection: z.enum(["IN", "OUT"]).optional(),
   correctionOfId: z.string().optional(),
+  loanProposalId: z.string().optional(),
 });
 
 export const confirmTransactionsSchema = z.object({
@@ -36,7 +37,6 @@ export const loanProposalSchema = z.object({
 });
 
 export const voteSchema = z.object({
-  memberName: z.string().trim().min(1).max(80),
   choice: z.enum(["YES", "NO"]),
 });
 
@@ -122,25 +122,28 @@ function amountFromWords(segment: string): number | null {
     /\b\d{1,3}(?:,\s?\d{2,3}|\s+\d{3})+\b/g,
     (groupedAmount) => groupedAmount.replace(/[,\s]/g, ""),
   );
-  const explicit = normalized.match(/(?:₹|rs\.?|rupees?\s*)\s*(\d[\d,]*(?:\.\d{1,2})?)/i);
-  if (explicit?.[1]) {
-    const paise = paiseFromRupees(explicit[1]);
-    return paise !== null ? paise / 100 : null;
-  }
-  const numericAmounts = [...normalized.matchAll(/\d[\d,]*(?:\.\d{1,2})?/g)];
-  if (numericAmounts.length === 1) {
+  const numericAmounts = [...normalized.matchAll(/\d[\d,]*(?:\.\d+)?/g)];
+  const numberWords = segment.toLowerCase().replace(/[^a-z\u0900-\u097f\s]/g, " ").split(/\s+/)
+    .map((token) => token.replace(/े$/, ""))
+    .filter((token) => Object.hasOwn(units, token));
+  if (numericAmounts.length) {
+    if (numericAmounts.length !== 1 || numberWords.length > 1) return null;
     const rawNumber = numericAmounts[0]?.[0];
+    if (!rawNumber || /\.\d{3,}$/.test(rawNumber)) return null;
+    const multiplier = numberWords[0] ? units[numberWords[0]] : undefined;
+    if (multiplier !== undefined && multiplier < 100) return null;
+    const numericValue = Number(rawNumber.replace(/,/g, ""));
+    if (!Number.isFinite(numericValue)) return null;
+    const rupees = multiplier === undefined ? numericValue : numericValue * multiplier;
+    if (!Number.isSafeInteger(Math.round(rupees * 100))) return null;
+    const paise = multiplier === undefined ? paiseFromRupees(rawNumber) : Math.round(rupees * 100);
+    if (paise === null) return null;
     const index = numericAmounts[0]?.index ?? 0;
-    const suffix = normalized.slice(index + (rawNumber?.length ?? 0));
-    if (/^\s*(?:rupees?|rs\.?|रुपये|रुपए|रुपया)(?:\s|$)/i.test(suffix)) {
-      const paise = rawNumber ? paiseFromRupees(rawNumber) : null;
-      return paise !== null ? paise / 100 : null;
-    }
-    const hasAmountAction = /deposit|jama|जमा|repay|kist|किस्त|withdraw|निकाल|loan|कर्ज|ऋण/.test(normalized.toLowerCase());
-    if (hasAmountAction) {
-      const paise = rawNumber ? paiseFromRupees(rawNumber) : null;
-      return paise !== null ? paise / 100 : null;
-    }
+    const prefix = normalized.slice(0, index);
+    const suffix = normalized.slice(index + rawNumber.length);
+    const explicitCurrency = /(?:₹|rs\.?|rupees?|रुपये|रुपए|रुपया)/i.test(`${prefix} ${suffix}`);
+    const hasAmountAction = /deposit|jama|जमा|repay|kist|किस्त|withdraw|निकाल|loan|कर्ज|ऋण|रुप/i.test(normalized);
+    return explicitCurrency || hasAmountAction ? paise : null;
   }
 
   const tokens = segment.toLowerCase().replace(/[^a-z\u0900-\u097f\s]/g, " ").split(/\s+/);
@@ -162,7 +165,7 @@ function amountFromWords(segment: string): number | null {
       chunk += value;
     }
   }
-  return found ? total + chunk : null;
+  return found ? (total + chunk) * 100 : null;
 }
 
 const hindiMemberNameAliases: Record<string, string[]> = {
@@ -209,10 +212,12 @@ export function parseLoanProposalTranscript(
   if (!candidates.length) return { unresolved: "समूह के सदस्य का नाम नहीं मिला।" };
   if (candidates.length > 1) return { unresolved: "एक समय में एक सदस्य का ऋण प्रस्ताव बताएं।" };
   const amount = amountFromWords(normalized);
-  if (!amount || amount <= 0) return { unresolved: "ऋण की राशि स्पष्ट नहीं है। रुपये की राशि दोबारा बोलें या टाइप करें।" };
+  if (!amount || amount <= 0 || amount > 100_000_000) {
+    return { unresolved: "ऋण की राशि स्पष्ट या स्वीकार्य सीमा में नहीं है। रुपये की राशि दोबारा बोलें या टाइप करें।" };
+  }
   const purpose = normalized.slice(0, 240);
   const emergency = /emergency|urgent|आपातकाल|आपात|तुरंत/i.test(normalized);
-  return { memberName: candidates[0]!.name, amountPaise: Math.round(amount * 100), purpose, emergency };
+  return { memberName: candidates[0]!.name, amountPaise: amount, purpose, emergency };
 }
 
 export function parseTransactionTranscript(
@@ -233,7 +238,7 @@ export function parseTransactionTranscript(
     const end = candidates[index + 1]?.index ?? normalized.length;
     const segment = normalized.slice(start, end);
     const amount = amountFromWords(segment);
-    if (!amount || amount <= 0) {
+    if (!amount || amount <= 0 || amount > 100_000_000) {
       unresolved.push(`${candidate.name}: राशि स्पष्ट नहीं है। राशि दोबारा बोलें या टाइप करें।`);
       return;
     }
@@ -243,15 +248,24 @@ export function parseTransactionTranscript(
       unresolved.push(`${candidate.name}: यह ऋण अनुरोध है, भुगतान नहीं। इसे ऋण और मतदान स्क्रीन पर प्रस्ताव के रूप में दर्ज करें।`);
       return;
     }
-    const type = /repay|installment|installment|kist|किस्त|वापस|चुक/.test(lower)
-      ? "LOAN_REPAYMENT"
-      : /loan|ऋण|कर्ज|उधार/.test(lower)
-        ? "LOAN_DISBURSEMENT"
-        : /withdraw|निकाल|खर्च/.test(lower)
-          ? "WITHDRAWAL"
-          : /deposit|jama|जमा/.test(lower)
-            ? "DEPOSIT"
-            : null;
+    const intents: ((typeof transactionTypes)[number] | null)[] = [
+      /repay|installment|kist|किस्त|वापस|चुक/.test(lower) ? "LOAN_REPAYMENT" : null,
+      /withdraw(?:al|n|ing)?|withdrew|निकाल|खर्च/.test(lower) ? "WITHDRAWAL" : null,
+      /deposit|jama|जमा/.test(lower) ? "DEPOSIT" : null,
+      /loan (?:given|disbursed|issued)|ऋण दिया|कर्ज दिया|लोन दिया|उधार दिया/.test(lower) ? "LOAN_DISBURSEMENT" : null,
+    ];
+    const uniqueIntents = [...new Set(intents.filter(
+      (intent): intent is (typeof transactionTypes)[number] => intent !== null,
+    ))];
+    if (uniqueIntents.length > 1) {
+      unresolved.push(`${candidate.name}: एक से अधिक लेन-देन प्रकार सुनाई दिए। एक निर्देश अलग से बताएं।`);
+      return;
+    }
+    const type = uniqueIntents[0];
+    if (type === "LOAN_DISBURSEMENT") {
+      unresolved.push(`${candidate.name}: ऋण राशि केवल स्वीकृत प्रस्ताव से दर्ज की जा सकती है। ऋण और मतदान स्क्रीन इस्तेमाल करें।`);
+      return;
+    }
     if (!type) {
       unresolved.push(`${candidate.name}: लेन-देन का प्रकार स्पष्ट नहीं है। जमा, निकासी या ऋण बताएं।`);
       return;
@@ -259,7 +273,7 @@ export function parseTransactionTranscript(
     entries.push({
       memberName: candidate.name,
       type,
-      amountPaise: Math.round(amount * 100),
+      amountPaise: amount,
       occurredAt: now.toISOString(),
       description: segment.trim().slice(0, 240),
     });
@@ -307,10 +321,6 @@ function bankDateFor(record: BankRow) {
 
 export function reconcileEntries(ledger: LedgerRow[], bank: BankRow[]) {
   ledger = ledger.filter((entry) => !entry.cancelledAt);
-  const usedLedger = new Set<string>();
-  const usedBank = new Set<string>();
-  const matches: { bank: BankRow; ledger: LedgerRow; reason: string }[] = [];
-  const mismatches: { bank: BankRow; ledger: LedgerRow; reason: string }[] = [];
   const potentialDuplicates: { first: BankRow; duplicate: BankRow; reason: string }[] = [];
   for (let i = 0; i < bank.length; i += 1) {
     for (let j = i + 1; j < bank.length; j += 1) {
@@ -334,86 +344,123 @@ export function reconcileEntries(ledger: LedgerRow[], bank: BankRow[]) {
     }
   }
 
+  const isInflow = (entry: LedgerRow) => entry.type === "DEPOSIT" || entry.type === "LOAN_REPAYMENT" ||
+    (entry.type === "ADJUSTMENT" && entry.adjustmentDirection === "IN");
+  const daysApart = (record: BankRow, entry: LedgerRow) =>
+    Math.abs(bankDateFor(record) - new Date(entry.occurredAt).getTime()) / 86_400_000;
+  const edges: { bank: BankRow; ledger: LedgerRow; exact: boolean; reason: string }[] = [];
+  const reviewReasons = new Map<string, string>();
+
   for (const record of bank) {
-    const refMatch = record.reference
-      ? ledger.find((entry) => !usedLedger.has(entry.id) && entry.bankReference === record.reference)
-      : undefined;
-    if (refMatch) {
-      usedLedger.add(refMatch.id);
-      usedBank.add(record.id);
-      const daysApart = Math.abs(bankDateFor(record) - new Date(refMatch.occurredAt).getTime()) / 86_400_000;
-      const ledgerDirection = refMatch.type === "DEPOSIT" || refMatch.type === "LOAN_REPAYMENT" ||
-        (refMatch.type === "ADJUSTMENT" && refMatch.adjustmentDirection === "IN")
-        ? "IN"
-        : "OUT";
-      if (refMatch.amountPaise === record.amountPaise && ledgerDirection === record.direction && daysApart <= 1) {
-        matches.push({ bank: record, ledger: refMatch, reason: `Reference ${record.reference} and amount match.` });
-      } else {
-        const differences = [
-          refMatch.amountPaise !== record.amountPaise ? "amount differs" : "",
-          ledgerDirection !== record.direction ? "transaction direction differs" : "",
-          daysApart > 1 ? "date is outside the 1-day tolerance" : "",
-        ].filter(Boolean);
-        mismatches.push({
-          bank: record,
-          ledger: refMatch,
-          reason: `Reference ${record.reference} identifies the ledger entry, but ${differences.join(", ")}.`,
-        });
+    const referenced = record.reference
+      ? ledger.filter((entry) => entry.bankReference === record.reference)
+      : [];
+    if (referenced.length > 1) {
+      reviewReasons.set(record.id, `Reference ${record.reference} points to more than one ledger entry.`);
+      for (const entry of referenced) edges.push({ bank: record, ledger: entry, exact: false, reason: "Duplicate reference requires review." });
+      continue;
+    }
+    if (referenced.length === 1) {
+      const entry = referenced[0]!;
+      const exact = entry.amountPaise === record.amountPaise &&
+        isInflow(entry) === (record.direction === "IN") &&
+        daysApart(record, entry) <= 1;
+      const differences = [
+        entry.amountPaise !== record.amountPaise ? "amount differs" : null,
+        isInflow(entry) !== (record.direction === "IN") ? "direction differs" : null,
+        daysApart(record, entry) > 1 ? "date is outside the 1-day match window" : null,
+      ].filter((difference): difference is string => difference !== null);
+      edges.push({
+        bank: record,
+        ledger: entry,
+        exact,
+        reason: exact
+          ? `Reference ${record.reference} and amount, direction and date match.`
+          : `Reference ${record.reference} identifies this entry, but ${differences.join(", ")}.`,
+      });
+      continue;
+    }
+
+    const nearby = ledger.filter((entry) =>
+      isInflow(entry) === (record.direction === "IN") && daysApart(record, entry) <= 1,
+    );
+    const exactEntries = nearby.filter((entry) => entry.amountPaise === record.amountPaise);
+    if (exactEntries.length) {
+      for (const entry of exactEntries) {
+        edges.push({ bank: record, ledger: entry, exact: true, reason: "Amount, direction and date (within 1 day) match." });
       }
       continue;
     }
-    const bankDate = bankDateFor(record);
-    const candidate = ledger
-      .filter((entry) => !usedLedger.has(entry.id))
-      .map((entry) => {
-        const differenceDays = Math.abs(bankDate - new Date(entry.occurredAt).getTime()) / 86_400_000;
-        const isIn = entry.type === "DEPOSIT" || entry.type === "LOAN_REPAYMENT" ||
-          (entry.type === "ADJUSTMENT" && entry.adjustmentDirection === "IN");
-        return { entry, differenceDays, sameDirection: isIn === (record.direction === "IN") };
-      })
-      .filter((candidate) => candidate.sameDirection && candidate.differenceDays <= 1)
-      .sort((a, b) => a.differenceDays - b.differenceDays ||
-        Math.abs(a.entry.amountPaise - record.amountPaise) - Math.abs(b.entry.amountPaise - record.amountPaise))[0];
-    if (candidate) {
-      const amountDifference = Math.abs(candidate.entry.amountPaise - record.amountPaise);
-      const plausibleAmountMismatch = amountDifference <= Math.max(100, candidate.entry.amountPaise * 0.15);
-      if (candidate.entry.amountPaise === record.amountPaise) {
-        usedLedger.add(candidate.entry.id);
-        usedBank.add(record.id);
-        matches.push({ bank: record, ledger: candidate.entry, reason: "Amount, direction and date (within 1 day) match." });
-      } else if (plausibleAmountMismatch) {
-        usedLedger.add(candidate.entry.id);
-        usedBank.add(record.id);
-        mismatches.push({
-          bank: record,
-          ledger: candidate.entry,
-          reason: `Direction and date (within 1 day) match and amounts are close, but bank amount ${record.amountPaise} paise differs from ledger amount ${candidate.entry.amountPaise} paise.`,
-        });
-      }
+    const closeEntries = nearby.filter((entry) =>
+      Math.abs(entry.amountPaise - record.amountPaise) <= Math.max(100, entry.amountPaise * 0.15),
+    );
+    for (const entry of closeEntries) {
+      edges.push({
+        bank: record,
+        ledger: entry,
+        exact: false,
+        reason: `Direction and date match, but bank amount ${record.amountPaise} paise differs from ledger amount ${entry.amountPaise} paise.`,
+      });
     }
   }
 
-  const unmatchedBank = bank.filter((record) => !usedBank.has(record.id)).map((record) => {
-    const duplicate = potentialDuplicates.find((candidate) => candidate.duplicate.id === record.id);
-    const nearby = ledger.find((entry) => {
-      const isIn = entry.type === "DEPOSIT" || entry.type === "LOAN_REPAYMENT" ||
-        (entry.type === "ADJUSTMENT" && entry.adjustmentDirection === "IN");
-      return isIn === (record.direction === "IN") && Math.abs(new Date(record.occurredAt).getTime() - new Date(entry.occurredAt).getTime()) > 86_400_000 &&
-        Math.abs(new Date(record.occurredAt).getTime() - new Date(entry.occurredAt).getTime()) <= 7 * 86_400_000 &&
-        Math.abs(record.amountPaise - entry.amountPaise) <= Math.max(100, entry.amountPaise * 0.05);
-    });
+  const edgesByBank = new Map<string, typeof edges>();
+  const edgesByLedger = new Map<string, typeof edges>();
+  for (const edge of edges) {
+    edgesByBank.set(edge.bank.id, [...(edgesByBank.get(edge.bank.id) ?? []), edge]);
+    edgesByLedger.set(edge.ledger.id, [...(edgesByLedger.get(edge.ledger.id) ?? []), edge]);
+  }
+
+  const usedBank = new Set<string>();
+  const usedLedger = new Set<string>();
+  const matches: { bank: BankRow; ledger: LedgerRow; reason: string }[] = [];
+  const mismatches: { bank: BankRow; ledger: LedgerRow; reason: string }[] = [];
+  const needsReview: { bank: BankRow; candidates: { ledger: LedgerRow; reason: string }[]; reason: string }[] = [];
+  for (const record of bank) {
+    const candidates = edgesByBank.get(record.id) ?? [];
+    if (!candidates.length) continue;
+    const unique = candidates.length === 1 && (edgesByLedger.get(candidates[0]!.ledger.id)?.length ?? 0) === 1;
+    if (!unique) {
+      needsReview.push({
+        bank: record,
+        candidates: candidates.map(({ ledger: entry, reason }) => ({ ledger: entry, reason })),
+        reason: reviewReasons.get(record.id) ?? "More than one bank or ledger candidate is plausible; choose manually.",
+      });
+      continue;
+    }
+    const candidate = candidates[0]!;
+    usedBank.add(record.id);
+    usedLedger.add(candidate.ledger.id);
+    if (candidate.exact) matches.push({ bank: record, ledger: candidate.ledger, reason: candidate.reason });
+    else mismatches.push({ bank: record, ledger: candidate.ledger, reason: candidate.reason });
+  }
+
+  const reviewBank = new Set(needsReview.map((item) => item.bank.id));
+  const reviewLedger = new Set(needsReview.flatMap((item) => item.candidates.map((candidate) => candidate.ledger.id)));
+  const unmatchedBank = bank.filter((record) => !usedBank.has(record.id) && !reviewBank.has(record.id)).map((record) => {
+    const duplicate = potentialDuplicates.find((candidate) =>
+      candidate.first.id === record.id || candidate.duplicate.id === record.id,
+    );
+    const nearby = ledger.find((entry) =>
+      isInflow(entry) === (record.direction === "IN") &&
+      daysApart(record, entry) > 1 &&
+      daysApart(record, entry) <= 7 &&
+      Math.abs(record.amountPaise - entry.amountPaise) <= Math.max(100, entry.amountPaise * 0.05),
+    );
     return {
       bank: record,
       reason: duplicate
         ? `Potential duplicate of bank row ${duplicate.first.externalId ?? duplicate.first.id}: ${duplicate.reason}`
         : nearby
-        ? `Similar amount to ledger entry ${nearby.id}, but the dates differ by more than one day.`
-        : "No unlinked ledger entry has the same amount, direction and date.",
+          ? `Similar amount to ledger entry ${nearby.id}, but the dates differ by more than one day.`
+          : "No unlinked ledger entry has the same amount, direction and date.",
     };
   });
-  const unmatchedLedger = ledger.filter((entry) => !usedLedger.has(entry.id)).map((entry) => ({
+  const unmatchedLedger = ledger.filter((entry) =>
+    !usedLedger.has(entry.id) && !reviewLedger.has(entry.id),
+  ).map((entry) => ({
     ledger: entry,
     reason: "No bank record with matching reference, direction, amount and date (within 1 day).",
   }));
-  return { matches, mismatches, unmatchedBank, unmatchedLedger, potentialDuplicates };
+  return { matches, mismatches, unmatchedBank, unmatchedLedger, needsReview, potentialDuplicates };
 }
