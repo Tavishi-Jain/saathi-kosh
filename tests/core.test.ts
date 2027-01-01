@@ -5,6 +5,7 @@ import { GET as getSession } from "../src/app/api/auth/session/route";
 import { POST as logout } from "../src/app/api/auth/logout/route";
 import { GET as getAudit } from "../src/app/api/audit/route";
 import { GET as getTransactions, POST as confirmEntries } from "../src/app/api/transactions/route";
+import { POST as createManualEntry } from "../src/app/api/transactions/manual/route";
 import { POST as cancelTransaction } from "../src/app/api/transactions/[id]/cancel/route";
 import { POST as transcribe } from "../src/app/api/voice/transcribe/route";
 import { GET as getReconciliation } from "../src/app/api/reconciliation/route";
@@ -475,7 +476,7 @@ describe("Saathi Kosh deterministic business rules", () => {
         description: "Integration test deposit",
       }],
     };
-    const makeRequest = () => request("http://localhost/api/transactions", "POST", input);
+    const makeRequest = () => request("http://localhost/api/transactions", "POST", input, "rekha");
     const [first, second] = await Promise.all([confirmEntries(makeRequest()), confirmEntries(makeRequest())]);
     expect(first.status).toBe(201);
     expect(second.status).toBe(201);
@@ -673,6 +674,40 @@ describe("Saathi Kosh deterministic business rules", () => {
     expect(otherSignerApproval.status).toBe(200);
     expect(await prisma.loanApproval.count({ where: { proposalId: proposal.id, memberId: borrower.id } })).toBe(0);
     expect(await prisma.loanApproval.count({ where: { proposalId: proposal.id } })).toBe(1);
+  });
+
+  it("requires another authorized person to confirm a member's deposit", async () => {
+    const before = await prisma.transactionEntry.count();
+    const entry = {
+      memberName: "Meena",
+      type: "DEPOSIT",
+      amountPaise: 25_000,
+      occurredAt: new Date().toISOString(),
+      description: "Deposit authorization regression test",
+    };
+
+    const voiceConfirmation = await confirmEntries(request("http://localhost/api/transactions", "POST", {
+      requestId: "self-deposit-confirmation",
+      entries: [entry],
+    }, "meena"));
+    expect(voiceConfirmation.status).toBe(403);
+
+    const manualConfirmation = await createManualEntry(
+      request("http://localhost/api/transactions/manual", "POST", entry, "meena"),
+    );
+    expect(manualConfirmation.status).toBe(403);
+    expect(await prisma.transactionEntry.count()).toBe(before);
+
+    const otherSignerConfirmation = await confirmEntries(request("http://localhost/api/transactions", "POST", {
+      requestId: "other-signer-deposit",
+      entries: [entry],
+    }, "rekha"));
+    expect(otherSignerConfirmation.status).toBe(201);
+    expect((await otherSignerConfirmation.json()).transactions[0]).toMatchObject({
+      actor: "Rekha",
+      member: { name: "Meena" },
+    });
+    expect(await prisma.transactionEntry.count()).toBe(before + 1);
   });
 });
 

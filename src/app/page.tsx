@@ -96,7 +96,8 @@ const englishCopy: Record<string, string> = {
   "साथी कोष सिर्फ मसौदा बनाता है। राशि और सदस्य का नाम जाँचें, फिर सहेजने की अनुमति दें।": "Saathi Kosh only drafts entries. Check the member and amount before confirming.",
   "बोलें या लिखें": "Speak or type",
   "लेन-देन जाँचें": "Review transactions",
-  "खुद पुष्टि करें": "Confirm yourself",
+  "खुद पुष्टि करें": "Ask an authorized person to confirm",
+  "इन जमा प्रविष्टियों को किसी अधिकृत कोषाध्यक्ष या सह-हस्ताक्षरकर्ता से दर्ज करवाएँ।": "Ask an authorized treasurer or co-signer to record these deposits.",
   "अस्पष्ट आवाज़?": "Was that unclear?",
   "राशि या नाम साफ़ न हो तो हम पूछेंगे। आप टेक्स्ट में सुधार कर सकते हैं। कोई अनुमान से पैसा दर्ज नहीं होता।": "If the amount or name is unclear, we will ask. You can edit the text; no amount is guessed.",
   "बही देखें": "View ledger",
@@ -1078,6 +1079,8 @@ export default function HomePage() {
   const proposalReadback = proposedEntries.map((entry) =>
     `${entry.memberName} · ${typeLabels[entry.type]} · ${inr(entry.amountPaise)}`,
   ).join(". ");
+  const memberDepositNeedsConfirmation = user.role === "MEMBER" && proposedEntries.some((entry) => entry.type === "DEPOSIT");
+  const manualDepositNeedsConfirmation = user.role === "MEMBER" && manual.type === "DEPOSIT";
   const filteredLedger = ledger.filter((entry) => {
     const typeMatches = ledgerType === "ALL" || entry.type === ledgerType;
     const memberMatches = ledgerMember === "ALL" || (entry.member.name ?? entry.memberName) === ledgerMember;
@@ -1193,7 +1196,7 @@ export default function HomePage() {
                     <label><span>तारीख़</span><input type="date" value={(entry.occurredAt ?? new Date().toISOString()).slice(0, 10)} onChange={(event) => setProposedEntries((old) => old.map((row, i) => i === index ? { ...row, occurredAt: new Date(`${event.target.value}T00:00:00`).toISOString() } : row))} /></label>
                     <button className="entry-remove" aria-label="प्रविष्टि हटाएं" onClick={() => setProposedEntries((old) => old.filter((_, i) => i !== index))}><X size={16} /></button>
                   </div>)}
-                  {proposedEntries.length > 0 && <div className="confirm-row"><span><LockKeyhole size={14} />पुष्टि तक कोई लेन-देन सहेजा नहीं गया</span><button className="button button-primary" disabled={busy} onClick={() => void confirmVoiceEntries()}>{busy ? <LoaderCircle className="spin" size={16} /> : <CheckCheck size={17} />}पुष्टि करें और बही में सहेजें</button></div>}
+                  {proposedEntries.length > 0 && <div className="confirm-row"><span><LockKeyhole size={14} />पुष्टि तक कोई लेन-देन सहेजा नहीं गया</span>{memberDepositNeedsConfirmation ? <span>इन जमा प्रविष्टियों को किसी अधिकृत कोषाध्यक्ष या सह-हस्ताक्षरकर्ता से दर्ज करवाएँ।</span> : <button className="button button-primary" disabled={busy} onClick={() => void confirmVoiceEntries()}>{busy ? <LoaderCircle className="spin" size={16} /> : <CheckCheck size={17} />}पुष्टि करें और बही में सहेजें</button>}</div>}
                 </div>}
               </section>}
               {page === "ledger" && <section className="page-section">
@@ -1218,7 +1221,8 @@ export default function HomePage() {
                     {manual.type === "ADJUSTMENT" && <label>सुधार दिशा<select value={manual.adjustmentDirection} onChange={(event) => setManual({ ...manual, adjustmentDirection: event.target.value as "IN" | "OUT" })}><option value="IN">बैलेंस में जोड़ें</option><option value="OUT">बैलेंस से घटाएं</option></select></label>}
                     <label className="manual-description">विवरण<input value={manual.description} onChange={(event) => setManual({ ...manual, description: event.target.value })} placeholder="इस प्रविष्टि का कारण" /></label>
                     {user.role !== "MEMBER" && <label>सुधार किस प्रविष्टि का?<select value={manual.correctionOfId} onChange={(event) => { const original = ledger.find((row) => row.id === event.target.value); setManual({ ...manual, correctionOfId: event.target.value, type: original ? "ADJUSTMENT" : manual.type, memberName: original?.member.name ?? manual.memberName }); }}><option value="">कोई नहीं</option>{ledger.map((entry) => <option key={entry.id} value={entry.id}>{entry.member.name} · {typeLabels[entry.type]} · {inr(entry.amountPaise)}</option>)}</select></label>}
-                    <button className="button button-primary" onClick={() => void runAction(saveManual)} disabled={busy}><Plus size={16} />बही में जोड़ें</button>
+                    {manualDepositNeedsConfirmation && <p>इन जमा प्रविष्टियों को किसी अधिकृत कोषाध्यक्ष या सह-हस्ताक्षरकर्ता से दर्ज करवाएँ।</p>}
+                    <button className="button button-primary" onClick={() => void runAction(saveManual)} disabled={busy || manualDepositNeedsConfirmation}><Plus size={16} />बही में जोड़ें</button>
                   </div>
                 </div>
               </section>}
