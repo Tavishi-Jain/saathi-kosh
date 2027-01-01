@@ -49,6 +49,22 @@ export async function createConfirmedTransactions(
       }
       const member = await tx.member.findUnique({ where: { name: entry.memberName } });
       if (!member) throw new Error(`Unknown group member: ${entry.memberName}`);
+      if (entry.type === "DEPOSIT") {
+        if (user.memberId === member.id) {
+          throw new HttpError(403, "Another authorized person must confirm a member's deposit.");
+        }
+        if (user.role !== "ADMIN") {
+          const authorizer = user.memberId
+            ? await tx.member.findUnique({
+              where: { id: user.memberId },
+              select: { role: true, authorized: true },
+            })
+            : null;
+          if (!authorizer?.authorized || !["Treasurer", "Co-signer"].includes(authorizer.role)) {
+            throw new HttpError(403, "Only an authorized treasurer or co-signer can confirm another member's deposit.");
+          }
+        }
+      }
       if (user.role === "MEMBER") {
         if (entry.memberName !== user.memberName || !["DEPOSIT", "LOAN_REPAYMENT"].includes(entry.type)) {
           throw new HttpError(403, "Members can record only their own deposits or loan repayments.");

@@ -7,6 +7,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "postinstall": "prisma generate",
     "lint": "oxlint .",
     "typecheck": "tsc --noEmit",
     "test": "cross-env DATABASE_URL=file:./prisma/test.db prisma migrate deploy && cross-env DATABASE_URL=file:./prisma/test.db DEMO_LOGIN_PASSWORD=PortfolioDemoPass123! RESET_DEMO_DATA=1 prisma db seed && cross-env DATABASE_URL=file:./prisma/test.db DEMO_LOGIN_PASSWORD=PortfolioDemoPass123! vitest run",

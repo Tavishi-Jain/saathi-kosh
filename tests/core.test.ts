@@ -1,14 +1,16 @@
 import { createHash, randomBytes } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { POST as login } from "../src/app/api/auth/login/route";
 import { GET as getSession } from "../src/app/api/auth/session/route";
 import { POST as logout } from "../src/app/api/auth/logout/route";
 import { GET as getAudit } from "../src/app/api/audit/route";
 import { GET as getTransactions, POST as confirmEntries } from "../src/app/api/transactions/route";
+import { POST as createManualEntry } from "../src/app/api/transactions/manual/route";
 import { POST as cancelTransaction } from "../src/app/api/transactions/[id]/cancel/route";
 import { POST as transcribe } from "../src/app/api/voice/transcribe/route";
 import { GET as getReconciliation } from "../src/app/api/reconciliation/route";
 import { POST as castVote } from "../src/app/api/loans/[id]/vote/route";
+import { POST as approveLoan } from "../src/app/api/loans/[id]/approve/route";
 import { POST as disburseLoan } from "../src/app/api/loans/[id]/disburse/route";
 import { GET as getDashboard } from "../src/app/api/dashboard/route";
 import { POST as importBankData } from "../src/app/api/reconciliation/import/route";
@@ -198,6 +200,20 @@ describe("Saathi Kosh deterministic business rules", () => {
     expect(conflicting.unresolved[0]).toContain("एक से अधिक लेन-देन प्रकार");
   });
 
+  it.each([
+    { transcript: "Sunita ने डेढ़ हज़ार रुपये जमा किए", amountPaise: 150_000 },
+    { transcript: "Sunita ne dhai sau rupaye jama kiye", amountPaise: 25_000 },
+    { transcript: "Sunita ने सवा दो सौ रुपये जमा किए", amountPaise: 22_500 },
+    { transcript: "Sunita ne saade teen sau jama kiye", amountPaise: 35_000 },
+    { transcript: "Sunita ने साढ़े तीन सौ रुपये जमा किए", amountPaise: 35_000 },
+    { transcript: "Sunita ne paune do hazaar jama kiye", amountPaise: 175_000 },
+    { transcript: "Sunita ने सवा हज़ार रुपये जमा किए", amountPaise: 125_000 },
+  ])("parses fractional Hindi/Hinglish amount: $transcript", ({ transcript, amountPaise }) => {
+    const result = parseTransactionTranscript(transcript, ["Sunita"]);
+    expect(result.entries[0]?.amountPaise).toBe(amountPaise);
+    expect(result.unresolved).toEqual([]);
+  });
+
   it("keeps a spoken loan request from becoming a confirmed loan disbursement", async () => {
     const before = await prisma.transactionEntry.count();
     const note = "Meena ko pandrah hazaar ka loan chahiye, dukaan ke liye.";
@@ -306,9 +322,44 @@ describe("Saathi Kosh deterministic business rules", () => {
 
   it("routes supported voice-query intents to deterministic ledger answers and clarifies unsupported periods", async () => {
     const ask = (query: string) => queryGroup(request("http://localhost/api/voice/query", "POST", { query }));
-    const weekly = await (await ask("Is hafte kitna jama hua?")).json();
-    expect(weekly.answer).toContain(new Date().getDay() === 0 ? "₹300" : "₹800");
-    expect(weekly.answer).not.toContain("₹36,800");
+    const member = await prisma.member.findUniqueOrThrow({ where: { name: "Sunita" }, select: { id: true } });
+    const monday = new Date();
+    monday.setHours(12, 0, 0, 0);
+    monday.setDate(monday.getDate() + ((8 - monday.getDay()) % 7 || 7));
+    const depositDate = new Date(monday);
+    depositDate.setHours(9, 0, 0, 0);
+    const weeklyDeposit = await prisma.transactionEntry.create({
+      data: {
+        idempotencyKey: "test-weekly-query-monday",
+        memberId: member.id,
+        type: "DEPOSIT",
+        amountPaise: 50_000,
+        occurredAt: depositDate,
+        description: "Monday weekly-query fixture",
+        actor: "Rekha",
+      },
+    });
+    const mondayToken = randomBytes(32).toString("base64url");
+    const mondayTokenHash = createHash("sha256").update(mondayToken).digest("hex");
+    const sunita = await prisma.authUser.findUniqueOrThrow({ where: { username: "sunita" }, select: { id: true } });
+    await prisma.authSession.create({
+      data: { tokenHash: mondayTokenHash, userId: sunita.id, expiresAt: new Date(monday.getTime() + 60 * 60 * 1000) },
+    });
+    const previousToken = sessionTokens.get("sunita");
+    sessionTokens.set("sunita", mondayToken);
+    expect(monday.getDay()).toBe(1);
+    try {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(monday);
+      const weekly = await (await ask("Is hafte kitna jama hua?")).json();
+      expect(weekly.answer).toContain("₹500");
+      expect(weekly.answer).not.toContain("₹36,800");
+    } finally {
+      vi.useRealTimers();
+      if (previousToken) sessionTokens.set("sunita", previousToken);
+      await prisma.authSession.delete({ where: { tokenHash: mondayTokenHash } });
+      await prisma.transactionEntry.delete({ where: { id: weeklyDeposit.id } });
+    }
 
     const memberLoan = await (await ask("Meena ka kitna loan baaki hai?")).json();
     expect(memberLoan.needsClarification).toBe(false);
@@ -474,7 +525,7 @@ describe("Saathi Kosh deterministic business rules", () => {
         description: "Integration test deposit",
       }],
     };
-    const makeRequest = () => request("http://localhost/api/transactions", "POST", input);
+    const makeRequest = () => request("http://localhost/api/transactions", "POST", input, "rekha");
     const [first, second] = await Promise.all([confirmEntries(makeRequest()), confirmEntries(makeRequest())]);
     expect(first.status).toBe(201);
     expect(second.status).toBe(201);
@@ -645,6 +696,67 @@ describe("Saathi Kosh deterministic business rules", () => {
       checked: 0,
       firstInvalidSequence: 1,
     });
+  });
+
+  it("prevents a loan borrower from approving their own proposal", async () => {
+    const borrower = await prisma.member.findUniqueOrThrow({ where: { name: "Sunita" }, select: { id: true } });
+    const proposal = await prisma.loanProposal.create({
+      data: {
+        idempotencyKey: "test-self-approval-sunita",
+        memberId: borrower.id,
+        amountPaise: 100_000,
+        purpose: "Self-approval regression test",
+      },
+    });
+
+    const selfApproval = await approveLoan(
+      request(`http://localhost/api/loans/${proposal.id}/approve`, "POST", undefined, "sunita"),
+      { params: Promise.resolve({ id: proposal.id }) },
+    );
+    expect(selfApproval.status).toBe(403);
+    expect(await prisma.loanApproval.count({ where: { proposalId: proposal.id } })).toBe(0);
+
+    const otherSignerApproval = await approveLoan(
+      request(`http://localhost/api/loans/${proposal.id}/approve`, "POST", undefined, "rekha"),
+      { params: Promise.resolve({ id: proposal.id }) },
+    );
+    expect(otherSignerApproval.status).toBe(200);
+    expect(await prisma.loanApproval.count({ where: { proposalId: proposal.id, memberId: borrower.id } })).toBe(0);
+    expect(await prisma.loanApproval.count({ where: { proposalId: proposal.id } })).toBe(1);
+  });
+
+  it("requires another authorized person to confirm a member's deposit", async () => {
+    const before = await prisma.transactionEntry.count();
+    const entry = {
+      memberName: "Meena",
+      type: "DEPOSIT",
+      amountPaise: 25_000,
+      occurredAt: new Date().toISOString(),
+      description: "Deposit authorization regression test",
+    };
+
+    const voiceConfirmation = await confirmEntries(request("http://localhost/api/transactions", "POST", {
+      requestId: "self-deposit-confirmation",
+      entries: [entry],
+    }, "meena"));
+    expect(voiceConfirmation.status).toBe(403);
+
+    const manualConfirmation = await createManualEntry(
+      request("http://localhost/api/transactions/manual", "POST", entry, "meena"),
+    );
+    expect(manualConfirmation.status).toBe(403);
+    expect(await prisma.transactionEntry.count()).toBe(before);
+
+    const otherSignerConfirmation = await confirmEntries(request("http://localhost/api/transactions", "POST", {
+      requestId: "other-signer-deposit",
+      entries: [entry],
+    }, "rekha"));
+    expect(otherSignerConfirmation.status).toBe(201);
+    expect((await otherSignerConfirmation.json()).transactions[0]).toMatchObject({
+      actor: "Rekha",
+      member: { name: "Meena" },
+    });
+    expect(await prisma.transactionEntry.count()).toBe(before + 1);
   });
 });
 
