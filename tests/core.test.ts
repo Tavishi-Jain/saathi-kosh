@@ -200,6 +200,20 @@ describe("Saathi Kosh deterministic business rules", () => {
     expect(conflicting.unresolved[0]).toContain("एक से अधिक लेन-देन प्रकार");
   });
 
+  it.each([
+    { transcript: "Sunita ने डेढ़ हज़ार रुपये जमा किए", amountPaise: 150_000 },
+    { transcript: "Sunita ne dhai sau rupaye jama kiye", amountPaise: 25_000 },
+    { transcript: "Sunita ने सवा दो सौ रुपये जमा किए", amountPaise: 22_500 },
+    { transcript: "Sunita ne saade teen sau jama kiye", amountPaise: 35_000 },
+    { transcript: "Sunita ने साढ़े तीन सौ रुपये जमा किए", amountPaise: 35_000 },
+    { transcript: "Sunita ne paune do hazaar jama kiye", amountPaise: 175_000 },
+    { transcript: "Sunita ने सवा हज़ार रुपये जमा किए", amountPaise: 125_000 },
+  ])("parses fractional Hindi/Hinglish amount: $transcript", ({ transcript, amountPaise }) => {
+    const result = parseTransactionTranscript(transcript, ["Sunita"]);
+    expect(result.entries[0]?.amountPaise).toBe(amountPaise);
+    expect(result.unresolved).toEqual([]);
+  });
+
   it("keeps a spoken loan request from becoming a confirmed loan disbursement", async () => {
     const before = await prisma.transactionEntry.count();
     const note = "Meena ko pandrah hazaar ka loan chahiye, dukaan ke liye.";

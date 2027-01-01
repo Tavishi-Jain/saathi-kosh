@@ -113,17 +113,52 @@ const units: Record<string, number> = {
   सौ: 100, hajar: 1000, हजार: 1000, हज़ार: 1000, thousand: 1000, lakh: 100000, लाख: 100000,
 };
 
+function normalizeFractionalAmountWords(text: string): string {
+  let normalized = text;
+  const amountWords = Object.keys(units).sort((a, b) => b.length - a.length)
+    .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const amountBoundary = "(^|[^a-zA-Z0-9\\u0900-\\u097f])";
+  const amountEnd = "(?=$|[^a-zA-Z0-9\\u0900-\\u097f])";
+  const applyPrefix = (prefixes: string[], adjust: (value: number) => number) => {
+    const prefixPattern = prefixes.map((word) =>
+      word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+    ).join("|");
+    const phrase = new RegExp(`${amountBoundary}(?:${prefixPattern})\\s+(${amountWords})${amountEnd}`, "giu");
+    normalized = normalized.replace(phrase, (match, boundary: string, word: string) => {
+      const value = units[word.toLocaleLowerCase()];
+      if (value === undefined) return match;
+      const isScale = value >= 100;
+      const quantity = adjust(isScale ? 1 : value);
+      return `${boundary}${quantity}${isScale ? ` ${word}` : ""}`;
+    });
+  };
+
+  applyPrefix(["sawa", "sava", "सवा"], (value) => value + 0.25);
+  applyPrefix(["paune", "pauna", "पौने", "पौना"], (value) => value - 0.25);
+  applyPrefix(["saade", "sade", "sadhe", "साढ़े", "साढे"], (value) => value + 0.5);
+
+  const standaloneFractions: Record<string, number> = {
+    dedh: 1.5, "डेढ़": 1.5, dhai: 2.5, "ढाई": 2.5,
+  };
+  const fractionWords = Object.keys(standaloneFractions).sort((a, b) => b.length - a.length)
+    .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const standalone = new RegExp(`${amountBoundary}(${fractionWords})${amountEnd}`, "giu");
+  return normalized.replace(standalone, (match, boundary: string, word: string) =>
+    `${boundary}${standaloneFractions[word.toLocaleLowerCase()]}`,
+  );
+}
+
 function normalizeDigits(text: string): string {
   return text.replace(/[०-९]/g, (digit) => String("०१२३४५६७८९".indexOf(digit)));
 }
 
 function amountFromWords(segment: string): number | null {
-  const normalized = normalizeDigits(segment).replace(
+  const normalized = normalizeFractionalAmountWords(normalizeDigits(segment).replace(
     /\b\d{1,3}(?:,\s?\d{2,3}|\s+\d{3})+\b/g,
     (groupedAmount) => groupedAmount.replace(/[,\s]/g, ""),
-  );
+  ));
   const numericAmounts = [...normalized.matchAll(/\d[\d,]*(?:\.\d+)?/g)];
-  const numberWords = segment.toLowerCase().replace(/[^a-z\u0900-\u097f\s]/g, " ").split(/\s+/)
+  const numberWords = normalized.toLowerCase().replace(/[^a-z\u0900-\u097f\s]/g, " ").split(/\s+/)
     .map((token) => token.replace(/े$/, ""))
     .filter((token) => Object.hasOwn(units, token));
   if (numericAmounts.length) {
