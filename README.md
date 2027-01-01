@@ -33,6 +33,10 @@ flowchart LR
 
 The browser does not choose the acting member or role. The server derives these from a database-backed session. SQLite and the voice rate-limit map are local/single-process demo infrastructure, not shared production services.
 
+## Project report
+
+See the [project report](docs/PROJECT_REPORT.md) for the architecture, data scope, design decisions, verification results, known limitations, and next steps.
+
 ## Setup
 
 Use a Node.js version supported by the locked dependencies and npm.
