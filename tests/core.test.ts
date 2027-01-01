@@ -9,6 +9,7 @@ import { POST as cancelTransaction } from "../src/app/api/transactions/[id]/canc
 import { POST as transcribe } from "../src/app/api/voice/transcribe/route";
 import { GET as getReconciliation } from "../src/app/api/reconciliation/route";
 import { POST as castVote } from "../src/app/api/loans/[id]/vote/route";
+import { POST as approveLoan } from "../src/app/api/loans/[id]/approve/route";
 import { POST as disburseLoan } from "../src/app/api/loans/[id]/disburse/route";
 import { GET as getDashboard } from "../src/app/api/dashboard/route";
 import { POST as importBankData } from "../src/app/api/reconciliation/import/route";
@@ -645,6 +646,33 @@ describe("Saathi Kosh deterministic business rules", () => {
       checked: 0,
       firstInvalidSequence: 1,
     });
+  });
+
+  it("prevents a loan borrower from approving their own proposal", async () => {
+    const borrower = await prisma.member.findUniqueOrThrow({ where: { name: "Sunita" }, select: { id: true } });
+    const proposal = await prisma.loanProposal.create({
+      data: {
+        idempotencyKey: "test-self-approval-sunita",
+        memberId: borrower.id,
+        amountPaise: 100_000,
+        purpose: "Self-approval regression test",
+      },
+    });
+
+    const selfApproval = await approveLoan(
+      request(`http://localhost/api/loans/${proposal.id}/approve`, "POST", undefined, "sunita"),
+      { params: Promise.resolve({ id: proposal.id }) },
+    );
+    expect(selfApproval.status).toBe(403);
+    expect(await prisma.loanApproval.count({ where: { proposalId: proposal.id } })).toBe(0);
+
+    const otherSignerApproval = await approveLoan(
+      request(`http://localhost/api/loans/${proposal.id}/approve`, "POST", undefined, "rekha"),
+      { params: Promise.resolve({ id: proposal.id }) },
+    );
+    expect(otherSignerApproval.status).toBe(200);
+    expect(await prisma.loanApproval.count({ where: { proposalId: proposal.id, memberId: borrower.id } })).toBe(0);
+    expect(await prisma.loanApproval.count({ where: { proposalId: proposal.id } })).toBe(1);
   });
 });
 

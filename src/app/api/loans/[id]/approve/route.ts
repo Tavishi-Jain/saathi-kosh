@@ -17,6 +17,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         include: { approvals: { include: { member: true } } },
       });
       if (!proposal) throw new Error("Loan proposal not found.");
+      if (proposal.memberId === memberIdentity.id) {
+        throw new HttpError(403, "A borrower cannot approve their own loan proposal.");
+      }
       const settings = await tx.groupSettings.findUniqueOrThrow({ where: { id: "group" } });
       if (proposal.amountPaise > settings.approvalLimitPaise) {
         throw new Error("इस राशि के लिए समूह मतदान आवश्यक है।");
