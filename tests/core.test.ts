@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { POST as login } from "../src/app/api/auth/login/route";
 import { GET as getSession } from "../src/app/api/auth/session/route";
 import { POST as logout } from "../src/app/api/auth/logout/route";
@@ -322,9 +322,44 @@ describe("Saathi Kosh deterministic business rules", () => {
 
   it("routes supported voice-query intents to deterministic ledger answers and clarifies unsupported periods", async () => {
     const ask = (query: string) => queryGroup(request("http://localhost/api/voice/query", "POST", { query }));
-    const weekly = await (await ask("Is hafte kitna jama hua?")).json();
-    expect(weekly.answer).toContain(new Date().getDay() === 0 ? "₹300" : "₹800");
-    expect(weekly.answer).not.toContain("₹36,800");
+    const member = await prisma.member.findUniqueOrThrow({ where: { name: "Sunita" }, select: { id: true } });
+    const monday = new Date();
+    monday.setHours(12, 0, 0, 0);
+    monday.setDate(monday.getDate() + ((8 - monday.getDay()) % 7 || 7));
+    const depositDate = new Date(monday);
+    depositDate.setHours(9, 0, 0, 0);
+    const weeklyDeposit = await prisma.transactionEntry.create({
+      data: {
+        idempotencyKey: "test-weekly-query-monday",
+        memberId: member.id,
+        type: "DEPOSIT",
+        amountPaise: 50_000,
+        occurredAt: depositDate,
+        description: "Monday weekly-query fixture",
+        actor: "Rekha",
+      },
+    });
+    const mondayToken = randomBytes(32).toString("base64url");
+    const mondayTokenHash = createHash("sha256").update(mondayToken).digest("hex");
+    const sunita = await prisma.authUser.findUniqueOrThrow({ where: { username: "sunita" }, select: { id: true } });
+    await prisma.authSession.create({
+      data: { tokenHash: mondayTokenHash, userId: sunita.id, expiresAt: new Date(monday.getTime() + 60 * 60 * 1000) },
+    });
+    const previousToken = sessionTokens.get("sunita");
+    sessionTokens.set("sunita", mondayToken);
+    expect(monday.getDay()).toBe(1);
+    try {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(monday);
+      const weekly = await (await ask("Is hafte kitna jama hua?")).json();
+      expect(weekly.answer).toContain("₹500");
+      expect(weekly.answer).not.toContain("₹36,800");
+    } finally {
+      vi.useRealTimers();
+      if (previousToken) sessionTokens.set("sunita", previousToken);
+      await prisma.authSession.delete({ where: { tokenHash: mondayTokenHash } });
+      await prisma.transactionEntry.delete({ where: { id: weeklyDeposit.id } });
+    }
 
     const memberLoan = await (await ask("Meena ka kitna loan baaki hai?")).json();
     expect(memberLoan.needsClarification).toBe(false);
